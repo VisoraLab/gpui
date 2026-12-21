@@ -7522,6 +7522,13 @@ impl Window {
         self.platform_window.activate();
     }
 
+    /// Like [`Self::activate_window`], with the `XDG_ACTIVATION_TOKEN` of another process that
+    /// forwarded its launch to this one. Without it, Wayland compositors don't grant focus.
+    /// Platforms without such tokens ignore it.
+    pub fn activate_window_with_token(&self, token: String) {
+        self.platform_window.activate_with_token(token);
+    }
+
     /// Requests that the operating system draw attention to this window.
     pub fn request_attention(&self) {
         self.platform_window.request_attention();

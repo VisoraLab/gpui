@@ -1548,6 +1548,10 @@ struct SurfaceParams {
     blue: vec4<f32>,
     // From a position to where to sample its chroma. The last two are padding.
     chroma_offset: vec4<f32>,
+    // Rows of the matrix from a position in the bounds to where to sample. The last
+    // component is padding.
+    position_x: vec4<f32>,
+    position_y: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
@@ -1568,7 +1572,10 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
     let clipped = clip_to_mask(unit_vertex, surface_locals.bounds, surface_locals.content_mask);
     out.position = to_device_position_impl(clipped.position);
     // The whole texture is copied, so sample at the vertex's position within the unclipped bounds.
-    out.texture_position = clipped.unit_vertex;
+    let position = vec3<f32>(clipped.unit_vertex, 1.0);
+    out.texture_position = vec2<f32>(
+        dot(surface_locals.position_x.xyz, position),
+        dot(surface_locals.position_y.xyz, position));
     return out;
 }
 

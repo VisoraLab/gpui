@@ -43,6 +43,10 @@ pub struct DmaBufFrame {
     /// How far chroma samples are to the left and to the top of the center of the
     /// 2x2 luma pixels they color, in luma pixels.
     pub chroma_offset: [f32; 2],
+    /// The rows of the matrix that turns `(x, y, 1)`, a position in the painted bounds,
+    /// into the position of the picture to show there. Both go from 0 to 1, from the top
+    /// left corner. Rotates or flips the picture.
+    pub position_matrix: [[f32; 3]; 2],
     /// Keeps the memory from being reused. Dropped, on any thread, once the GPU has
     /// finished with the frame.
     pub owner: Box<dyn Any + Send + Sync>,

@@ -100,6 +100,7 @@ struct SurfaceParams {
     content_mask: PodBounds,
     color_matrix: [[f32; 4]; 3],
     chroma_offset: [f32; 4],
+    position_matrix: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -1841,6 +1842,7 @@ impl WgpuRendererCore {
                         0.0,
                         0.0,
                     ],
+                    position_matrix: frame.position_matrix.map(|[x, y, one]| [x, y, one, 0.0]),
                 };
                 let buffer = resources.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("surface_params"),

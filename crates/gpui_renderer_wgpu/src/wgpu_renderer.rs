@@ -98,6 +98,8 @@ impl From<Bounds<ScaledPixels>> for PodBounds {
 struct SurfaceParams {
     bounds: PodBounds,
     content_mask: PodBounds,
+    color_matrix: [[f32; 4]; 3],
+    chroma_offset: [f32; 4],
 }
 
 #[repr(C)]
@@ -131,7 +133,7 @@ struct WgpuPipelines {
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
     poly_sprites: wgpu::RenderPipeline,
-    #[allow(dead_code)]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
     surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
 }
@@ -204,6 +206,8 @@ struct WgpuResources {
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    dma_buf_textures: crate::dma_buf::DmaBufTextures,
 }
 
 struct CachedTextureBindGroup {
@@ -1133,6 +1137,20 @@ impl WgpuRenderer {
         })
     }
 
+    /// Imports `frame` ahead of drawing it, and returns whether that succeeded.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn prepare_surface(&mut self, frame: &Arc<gpui::DmaBufFrame>) -> bool {
+        let Some(core) = self.core_mut() else {
+            return false;
+        };
+        let resources = core.resources_mut();
+        resources
+            .dma_buf_textures
+            .import(&resources.device, frame)
+            .inspect_err(|error| log::info!("cannot import a surface: {error:#}"))
+            .is_ok()
+    }
+
     pub fn max_texture_size(&self) -> u32 {
         self.max_texture_size
     }
@@ -1339,6 +1357,8 @@ impl WgpuRendererCore {
                 globals_buffer,
                 globals_bind_group,
                 instance_data,
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                dma_buf_textures: Default::default(),
             },
             atlas,
             gamma_offset,
@@ -1461,6 +1481,8 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let surface_bind_groups = self.prepare_surfaces(scene);
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1605,9 +1627,18 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    PrimitiveBatch::Surfaces(range) => {
+                        pass.set_pipeline(&self.resources().pipelines.surfaces);
+                        for bind_group in surface_bind_groups[range].iter().flatten() {
+                            pass.set_bind_group(1, bind_group, &[]);
+                            pass.draw(0..4, 0..1);
+                        }
+                    }
+                    // Surfaces are dma-bufs on Linux. There is no type for them on the
+                    // other platforms this renderer supports.
+                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                    PrimitiveBatch::Surfaces(_) => {}
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }
@@ -1617,6 +1648,16 @@ impl WgpuRendererCore {
             }
         }
 
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let resources = self.resources_mut();
+            let acquire = resources.dma_buf_textures.acquire(&resources.device);
+            resources
+                .queue
+                .submit(acquire.into_iter().chain([encoder.finish()]));
+            resources.dma_buf_textures.submitted(&resources.queue);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
@@ -1767,6 +1808,79 @@ impl WgpuRendererCore {
                 },
             );
         }
+    }
+
+    /// Imports the surfaces of `scene` as textures, and forgets those it no longer
+    /// has. Returns what to bind to draw each one, or `None` if it cannot be.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn prepare_surfaces(&mut self, scene: &Scene) -> Vec<Option<wgpu::BindGroup>> {
+        let resources = self.resources_mut();
+        resources.dma_buf_textures.retain(|frame| {
+            scene
+                .surfaces
+                .iter()
+                .any(|surface| Arc::ptr_eq(&surface.frame, frame))
+        });
+        scene
+            .surfaces
+            .iter()
+            .map(|surface| {
+                let frame = &surface.frame;
+                if let Err(error) = resources.dma_buf_textures.import(&resources.device, frame) {
+                    log::error!("cannot draw a surface: {error:#}");
+                    return None;
+                }
+                let [luma, chroma] = resources.dma_buf_textures.views(frame)?;
+                let params = SurfaceParams {
+                    bounds: surface.bounds.into(),
+                    content_mask: surface.content_mask.bounds.into(),
+                    color_matrix: frame.color_matrix,
+                    chroma_offset: [
+                        frame.chroma_offset[0] / frame.size.width.0 as f32,
+                        frame.chroma_offset[1] / frame.size.height.0 as f32,
+                        0.0,
+                        0.0,
+                    ],
+                };
+                let buffer = resources.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("surface_params"),
+                    size: std::mem::size_of::<SurfaceParams>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                resources
+                    .queue
+                    .write_buffer(&buffer, 0, bytemuck::bytes_of(&params));
+                Some(
+                    resources
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("surface_bind_group"),
+                            layout: &resources.bind_group_layouts.surfaces,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: buffer.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(luma),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::TextureView(chroma),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 3,
+                                    resource: wgpu::BindingResource::Sampler(
+                                        &resources.atlas_sampler,
+                                    ),
+                                },
+                            ],
+                        }),
+                )
+            })
+            .collect()
     }
 
     fn draw_instances(

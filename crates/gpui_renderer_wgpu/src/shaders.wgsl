@@ -1542,19 +1542,18 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
 struct SurfaceParams {
     bounds: Bounds,
     content_mask: Bounds,
+    // Rows of the matrix from YCbCr to RGB.
+    red: vec4<f32>,
+    green: vec4<f32>,
+    blue: vec4<f32>,
+    // From a position to where to sample its chroma. The last two are padding.
+    chroma_offset: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
 @group(1) @binding(1) var t_y: texture_2d<f32>;
 @group(1) @binding(2) var t_cb_cr: texture_2d<f32>;
 @group(1) @binding(3) var s_surface: sampler;
-
-const ycbcr_to_RGB = mat4x4<f32>(
-    vec4<f32>( 1.0000f,  1.0000f,  1.0000f, 0.0),
-    vec4<f32>( 0.0000f, -0.3441f,  1.7720f, 0.0),
-    vec4<f32>( 1.4020f, -0.7141f,  0.0000f, 0.0),
-    vec4<f32>(-0.7010f,  0.5291f, -0.8860f, 1.0),
-);
 
 struct SurfaceVarying {
     @builtin(position) position: vec4<f32>,
@@ -1577,8 +1576,13 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
 fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
     let y_cb_cr = vec4<f32>(
         textureSampleLevel(t_y, s_surface, input.texture_position, 0.0).r,
-        textureSampleLevel(t_cb_cr, s_surface, input.texture_position, 0.0).rg,
+        textureSampleLevel(t_cb_cr, s_surface,
+            input.texture_position + surface_locals.chroma_offset.xy, 0.0).rg,
         1.0);
 
-    return ycbcr_to_RGB * y_cb_cr;
+    return vec4<f32>(
+        dot(surface_locals.red, y_cb_cr),
+        dot(surface_locals.green, y_cb_cr),
+        dot(surface_locals.blue, y_cb_cr),
+        1.0);
 }

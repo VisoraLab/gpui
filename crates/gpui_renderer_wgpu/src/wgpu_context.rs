@@ -448,6 +448,9 @@ impl WgpuContext {
             );
         }
 
+        // For 10-bit video.
+        required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+
         let color_atlas_texture_format = Self::select_color_texture_format(adapter)?;
         let base_limits = if Self::requires_texture_instance_data(adapter) {
             wgpu::Limits::downlevel_webgl2_defaults()

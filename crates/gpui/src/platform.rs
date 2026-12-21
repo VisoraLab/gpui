@@ -1468,6 +1468,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
     fn gpu_specs(&self) -> Option<GpuSpecs>;
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn prepare_surface(&self, _frame: &std::sync::Arc<crate::DmaBufFrame>) -> bool {
+        false
+    }
 
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn window_controls(&self) -> WindowControls {

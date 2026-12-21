@@ -39,6 +39,8 @@ mod asset_cache;
 mod assets;
 mod atlas;
 mod color;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod dma_buf;
 mod easing;
 mod element;
 mod elements;
@@ -156,6 +158,8 @@ pub use color::{
     linear_color_stop, linear_gradient, opaque_grey, pattern_slash, red, rgb, rgba,
     solid_background, swap_rgba_pa_to_bgra, transparent_black, transparent_white, white, yellow,
 };
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub use dma_buf::{DmaBufFormat, DmaBufFrame, DmaBufPlane};
 pub use easing::{
     bounce, ease_in_out, ease_out_quint, heartbeat, linear, pulsating_between, quadratic,
 };
@@ -163,7 +167,12 @@ pub use element::{
     AnyElement, Drawable, Element, Empty, GlobalElementId, IntoElement, ParentElement, Render,
     RenderOnce,
 };
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "freebsd"
+))]
 pub use elements::surface;
 #[doc(hidden)]
 pub use elements::{__hash_text_macro_location_unstable_do_not_use, InteractiveTextState};

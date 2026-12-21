@@ -2256,6 +2256,13 @@ impl PlatformWindow for WaylandWindow {
         state.client.update_ime_position(bounds);
     }
 
+    fn prepare_surface(&self, frame: &std::sync::Arc<gpui::DmaBufFrame>) -> bool {
+        self.borrow_mut()
+            .renderer
+            .as_mut()
+            .is_some_and(|renderer| renderer.prepare_surface(frame))
+    }
+
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.borrow().renderer.as_ref()?.gpu_specs()
     }

@@ -27,6 +27,21 @@ pub(crate) struct DmaBufTextures {
 }
 
 impl DmaBufTextures {
+    /// Imports `frame` before the scene that shows it.
+    ///
+    /// Only a drawn scene forgets frames, and a hidden window draws none: this would
+    /// keep each frame of a video, and its file descriptors. The latest frame is
+    /// enough, since drawing imports those that are missing.
+    pub(crate) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        frame: &Arc<DmaBufFrame>,
+    ) -> Result<()> {
+        self.frames
+            .retain(|imported| imported.acquired || Arc::ptr_eq(&imported.frame, frame));
+        self.import(device, frame)
+    }
+
     /// Imports `frame`, unless it already is.
     pub(crate) fn import(&mut self, device: &wgpu::Device, frame: &Arc<DmaBufFrame>) -> Result<()> {
         if self.views(frame).is_some() {
@@ -290,5 +305,90 @@ fn import_plane(
             wgpu::TextureUses::RESOURCE,
             true,
         ))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::WgpuContext;
+    use gpui::{DevicePixels, DmaBufPlane, size};
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+
+    const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+
+    /// GPU memory large enough for a small picture, as a dma-buf.
+    fn dma_buf(device: &wgpu::Device) -> Result<OwnedFd> {
+        // SAFETY: the memory is freed once exported, and the descriptor, which this
+        // function owns, keeps what it stands for.
+        unsafe {
+            let device = device.as_hal::<Vulkan>().context("not Vulkan")?;
+            let raw = device.raw_device();
+            let mut export = vk::ExportMemoryAllocateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let info = vk::MemoryAllocateInfo::default()
+                .allocation_size(1 << 20)
+                .push_next(&mut export);
+            let memory = raw.allocate_memory(&info, None)?;
+            let external = ash::khr::external_memory_fd::Device::new(
+                device.shared_instance().raw_instance(),
+                raw,
+            );
+            let fd = external.get_memory_fd(
+                &vk::MemoryGetFdInfoKHR::default()
+                    .memory(memory)
+                    .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT),
+            );
+            raw.free_memory(memory, None);
+            Ok(OwnedFd::from_raw_fd(fd?))
+        }
+    }
+
+    fn frame(device: &wgpu::Device) -> Result<Arc<DmaBufFrame>> {
+        let fd = dma_buf(device)?;
+        let plane = |fd, offset| DmaBufPlane {
+            fd,
+            modifier: DRM_FORMAT_MOD_LINEAR,
+            offset,
+            stride: 256,
+        };
+        Ok(Arc::new(DmaBufFrame {
+            size: size(DevicePixels(64), DevicePixels(64)),
+            format: DmaBufFormat::Nv12,
+            planes: [plane(fd.try_clone()?, 0), plane(fd, 1 << 16)],
+            color_matrix: [[0.0; 4]; 3],
+            chroma_offset: [0.0; 2],
+            position_matrix: [[0.0; 3]; 2],
+            owner: Box::new(()),
+        }))
+    }
+
+    #[test]
+    fn frames_prepared_but_never_drawn_are_released() -> Result<()> {
+        let Ok((context, _)) = WgpuContext::new_headless() else {
+            eprintln!("skipping: no GPU");
+            return Ok(());
+        };
+        let device = &context.device;
+        if !is_importable(device, DmaBufFormat::Nv12, DRM_FORMAT_MOD_LINEAR) {
+            eprintln!("skipping: this GPU cannot import dma-bufs");
+            return Ok(());
+        }
+        let mut textures = DmaBufTextures::default();
+        let drawn = frame(device)?;
+        textures.prepare(device, &drawn)?;
+        textures.acquire(device);
+
+        let mut hidden = Vec::new();
+        for _ in 0..5 {
+            let frame = frame(device)?;
+            textures.prepare(device, &frame)?;
+            textures.prepare(device, &frame)?;
+            hidden.push(Arc::downgrade(&frame));
+        }
+        let kept: Vec<_> = hidden.iter().map(|frame| frame.strong_count()).collect();
+        assert_eq!(kept, [0, 0, 0, 0, 1], "only the latest one");
+        assert!(textures.views(&drawn).is_some(), "it is still on screen");
+        Ok(())
     }
 }

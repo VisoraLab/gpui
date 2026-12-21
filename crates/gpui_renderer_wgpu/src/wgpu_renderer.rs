@@ -1147,7 +1147,7 @@ impl WgpuRenderer {
         let resources = core.resources_mut();
         resources
             .dma_buf_textures
-            .import(&resources.device, frame)
+            .prepare(&resources.device, frame)
             .inspect_err(|error| log::info!("cannot import a surface: {error:#}"))
             .is_ok()
     }

@@ -3146,6 +3146,11 @@ pub struct WindowOptions {
     /// Whether the window should be minimized by the user
     pub is_minimizable: bool,
 
+    /// Whether the window stays above other windows, like a picture-in-picture video.
+    /// Ignored on Wayland, where only the user can ask for it (for example from the
+    /// window menu, see [`crate::Window::show_window_menu`]).
+    pub always_on_top: bool,
+
     /// The display to create the window on. If neither this nor `window_bounds` is set, the window
     /// is created on the active window's display. Otherwise, it falls back to the primary display.
     pub display_id: Option<DisplayId>,
@@ -3214,6 +3219,10 @@ pub struct WindowParams {
     /// Whether the window should be minimized by the user
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
     pub is_minimizable: bool,
+
+    /// Whether the window stays above other windows (not on Wayland)
+    #[cfg_attr(feature = "wayland", allow(dead_code))]
+    pub always_on_top: bool,
 
     #[cfg_attr(
         any(target_os = "linux", target_os = "freebsd", target_os = "windows"),
@@ -3301,6 +3310,7 @@ impl Default for WindowOptions {
             thermal_frame_interval: Some(Duration::from_micros(16_667)),
             is_resizable: true,
             is_minimizable: true,
+            always_on_top: false,
             display_id: None,
             window_background: WindowBackgroundAppearance::default(),
             icon: None,

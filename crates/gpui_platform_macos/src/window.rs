@@ -1036,6 +1036,7 @@ impl MacWindow {
             app_owns_titlebar_drag,
             is_resizable,
             is_minimizable,
+            always_on_top,
             focus,
             show,
             display_id,
@@ -1342,7 +1343,7 @@ impl MacWindow {
 
             match kind {
                 WindowKind::Normal | WindowKind::Floating => {
-                    if kind == WindowKind::Floating {
+                    if kind == WindowKind::Floating || always_on_top {
                         // Let the window float keep above normal windows.
                         let _: () = msg_send![native_window, setLevel: NSFloatingWindowLevel];
                         let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::YES];

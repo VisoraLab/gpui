@@ -76,6 +76,7 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_NOTIFICATION,
         _NET_WM_WINDOW_TYPE_DIALOG,
         _NET_WM_STATE_MODAL,
+        _NET_WM_STATE_ABOVE,
         _NET_WM_SYNC,
         _NET_SUPPORTED,
         _MOTIF_WM_HINTS,
@@ -698,18 +699,25 @@ impl X11WindowState {
                         &[atoms._NET_WM_WINDOW_TYPE_DIALOG],
                     ),
                 )?;
+            }
 
-                // We set the modal state for dialog windows, so that the window manager
-                // can handle it appropriately (e.g., prevent interaction with the parent window
-                // while the dialog is open).
+            // Before the window is mapped, the window manager reads the initial state
+            // from this property. Dialogs are modal, so that the window manager can
+            // prevent interaction with the parent window while the dialog is open.
+            let states = [
+                (params.kind == WindowKind::Dialog).then_some(atoms._NET_WM_STATE_MODAL),
+                params.always_on_top.then_some(atoms._NET_WM_STATE_ABOVE),
+            ];
+            let states: Vec<u32> = states.into_iter().flatten().collect();
+            if !states.is_empty() {
                 check_reply(
-                    || "X11 ChangeProperty32 setting modal state for dialog window failed.",
+                    || "X11 ChangeProperty32 setting the initial window state failed.",
                     xcb.change_property32(
                         xproto::PropMode::REPLACE,
                         x_window,
                         atoms._NET_WM_STATE,
                         xproto::AtomEnum::ATOM,
-                        &[atoms._NET_WM_STATE_MODAL],
+                        &states,
                     ),
                 )?;
             }

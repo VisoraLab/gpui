@@ -930,6 +930,9 @@ impl WindowResources {
         };
         let dwstyle = dwstyle | WS_CAPTION | WS_CLIPSIBLINGS;
         dwexstyle |= WS_EX_WINDOWEDGE;
+        if params.always_on_top {
+            dwexstyle |= WS_EX_TOPMOST;
+        }
         if graphics.uses_direct_composition() {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
@@ -3417,6 +3420,7 @@ mod tests {
                     app_owns_titlebar_drag: false,
                     is_resizable: true,
                     is_minimizable: true,
+                    always_on_top: false,
                     focus: false,
                     show: false,
                     icon: None,

@@ -1961,6 +1961,11 @@ impl App {
         self.platform.prevent_app_nap(reason)
     }
 
+    /// Hides the mouse cursor until the mouse moves, for example while a video plays.
+    pub fn hide_cursor_until_mouse_moves(&self) {
+        self.platform.hide_cursor_until_mouse_moves();
+    }
+
     /// Prevents idle sleep while the returned guard is held.
     pub fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
         self.platform.prevent_idle_sleep(reason)

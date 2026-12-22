@@ -80,8 +80,13 @@ impl MonotonicClock {
         };
         // SAFETY: `time` is a valid timespec to write to, and CLOCK_MONOTONIC always exists.
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+        #[allow(
+            clippy::useless_conversion,
+            reason = "`time_t` and `c_long` are 32 bits on 32-bit ARM, 64 bits elsewhere"
+        )]
+        let nanos = i64::from(time.tv_sec) * 1_000_000_000 + i64::from(time.tv_nsec);
         Self {
-            nanos: time.tv_sec * 1_000_000_000 + time.tv_nsec,
+            nanos,
             instant: Instant::now(),
         }
     }

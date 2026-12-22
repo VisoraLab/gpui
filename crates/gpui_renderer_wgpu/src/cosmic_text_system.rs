@@ -238,7 +238,7 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
+        let font_system = system_font_system();
 
         Self(RwLock::new(CosmicTextSystemState {
             system_rendering_mode: SystemTextRenderingMode::default(),
@@ -1761,6 +1761,26 @@ fn order_runs_in_rtl_words(line: &mut ShapeLine) {
             }
         }
     }
+}
+
+/// The font system with the fonts installed on the system.
+#[cfg(not(target_os = "android"))]
+fn system_font_system() -> FontSystem {
+    FontSystem::new()
+}
+
+/// The font system with the fonts installed on the system.
+///
+/// fontdb's `load_system_fonts` skips Android, whose fonts are all in `/system/fonts`. They are
+/// mapped, not read. The generic families are those of Android's `fonts.xml`.
+#[cfg(target_os = "android")]
+fn system_font_system() -> FontSystem {
+    let mut db = cosmic_text::fontdb::Database::new();
+    db.load_fonts_dir("/system/fonts");
+    db.set_sans_serif_family("Roboto");
+    db.set_serif_family("Noto Serif");
+    db.set_monospace_family("Droid Sans Mono");
+    FontSystem::new_with_locale_and_db("en-US".to_string(), db)
 }
 
 #[cfg(test)]

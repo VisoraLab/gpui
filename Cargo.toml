@@ -5,6 +5,7 @@ members = [
     "crates/gpui",
     "crates/gpui_macros",
     "crates/gpui_platform",
+    "crates/gpui_platform_android",
     "crates/gpui_platform_apple",
     "crates/gpui_platform_ios",
     "crates/gpui_platform_linux",
@@ -38,6 +39,7 @@ gpui = { path = "crates/gpui", version = "=0.3.0", default-features = false }
 gpui_macros = { path = "crates/gpui_macros", package = "gpui-macros", version = "=0.3.0" }
 gpui_platform = { path = "crates/gpui_platform", version = "=0.3.0", default-features = false }
 gpui_platform_apple = { path = "crates/gpui_platform_apple", version = "=0.3.0" }
+gpui_platform_android = { path = "crates/gpui_platform_android", version = "=0.3.0" }
 gpui_platform_ios = { path = "crates/gpui_platform_ios", version = "=0.3.0" }
 gpui_platform_linux = { path = "crates/gpui_platform_linux", version = "=0.3.0", default-features = false }
 gpui_platform_macos = { path = "crates/gpui_platform_macos", version = "=0.3.0", default-features = false }
@@ -60,6 +62,9 @@ accesskit = { version = "0.25.2", features = ["enumn"] }
 accesskit_macos = "0.27.3"
 accesskit_unix = "0.24"
 accesskit_windows = "0.35"
+# GameActivity, which the application's Java activity extends: unlike NativeActivity, it
+# brings the soft keyboard's input connection.
+android-activity = { version = "0.6.2", features = ["game-activity"] }
 anyhow = "1.0.86"
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "inhibit", "open_uri", "file_chooser", "settings"] }
 async-channel = { version = "2.5", default-features = false }
@@ -106,6 +111,8 @@ js-sys = "0.3"
 libc = "0.2"
 log = { version = "0.4", default-features = false, features = ["std"] }
 mach2 = "0.8"
+ndk = { version = "0.9", features = ["rwh_06"] }
+ndk-sys = "0.6"
 notify-rust = "4"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDocumentController", "NSDragging", "NSDraggingItem", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScroller", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation"] }

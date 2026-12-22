@@ -113,6 +113,9 @@ gpui_platform_macos.workspace = true
 [target.'cfg(target_os = "ios")'.dependencies]
 gpui_platform_ios.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+gpui_platform_android.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies]
 gpui_platform_windows = { workspace = true, features = ["d3d11", "windows-manifest"] }
 

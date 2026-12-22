@@ -5,6 +5,9 @@ pub use gpui::Platform;
 #[cfg(target_family = "wasm")]
 pub use gpui_platform_web::WebBackendPreference;
 
+#[cfg(target_os = "android")]
+pub use gpui_platform_android::{BACK_KEY, android_activity};
+
 use std::rc::Rc;
 
 /// Returns a background executor for the current platform.
@@ -35,6 +38,16 @@ pub fn linux(allowed_modes: gpui::WindowingModes) -> gpui::Application {
     gpui::Application::with_platform(gpui_platform_linux::linux_platform(allowed_modes))
 }
 
+/// Returns the application of the Android activity that `android_main` received.
+///
+/// Android may call `android_main` again in the same process, which GPUI cannot run twice:
+/// exit the process once the application returns.
+#[cfg(target_os = "android")]
+pub fn android(app: android_activity::AndroidApp) -> gpui::Application {
+    gpui_platform_android::init(app);
+    application()
+}
+
 #[cfg(target_family = "wasm")]
 pub fn application_with_web_backend(backend_preference: WebBackendPreference) -> gpui::Application {
     let platform = Rc::new(gpui_platform_web::WebPlatform::new_with_backend(
@@ -63,6 +76,7 @@ pub fn web_init() {
 pub fn current_platform(headless: bool) -> Rc<dyn Platform> {
     cfg_select! {
         target_os = "ios" => gpui_platform_ios::current_platform(headless),
+        target_os = "android" => gpui_platform_android::current_platform(headless),
         target_os = "macos" => Rc::new(gpui_platform_macos::MacPlatform::new(headless)),
         target_os = "windows" => Rc::new(
             gpui_platform_windows::WindowsPlatform::new(headless)

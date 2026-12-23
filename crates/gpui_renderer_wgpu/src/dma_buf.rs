@@ -75,6 +75,15 @@ impl DmaBufTextures {
         Ok(())
     }
 
+    /// How far to move from where luma is sampled to sample chroma, in texture
+    /// coordinates.
+    pub(crate) fn chroma_offset(frame: &DmaBufFrame) -> [f32; 2] {
+        [
+            frame.chroma_offset[0] / frame.size.width.0 as f32,
+            frame.chroma_offset[1] / frame.size.height.0 as f32,
+        ]
+    }
+
     pub(crate) fn views(&self, frame: &Arc<DmaBufFrame>) -> Option<&[wgpu::TextureView; 2]> {
         self.frames
             .iter()

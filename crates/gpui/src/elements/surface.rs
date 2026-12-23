@@ -17,6 +17,16 @@ pub enum SurfaceSource {
     /// A frame in Linux dma-bufs
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     DmaBuf(std::sync::Arc<crate::DmaBufFrame>),
+    /// A frame in an Android hardware buffer
+    #[cfg(target_os = "android")]
+    HardwareBuffer(std::sync::Arc<crate::HardwareBufferFrame>),
+}
+
+#[cfg(target_os = "android")]
+impl From<std::sync::Arc<crate::HardwareBufferFrame>> for SurfaceSource {
+    fn from(value: std::sync::Arc<crate::HardwareBufferFrame>) -> Self {
+        SurfaceSource::HardwareBuffer(value)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -45,7 +55,8 @@ pub struct Surface {
     target_os = "macos",
     target_os = "ios",
     target_os = "linux",
-    target_os = "freebsd"
+    target_os = "freebsd",
+    target_os = "android"
 ))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
@@ -108,7 +119,8 @@ impl Element for Surface {
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "linux",
-                target_os = "freebsd"
+                target_os = "freebsd",
+                target_os = "android"
             )),
             allow(unused_variables)
         )]
@@ -120,7 +132,8 @@ impl Element for Surface {
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "linux",
-                target_os = "freebsd"
+                target_os = "freebsd",
+                target_os = "android"
             )),
             allow(unused_variables)
         )]
@@ -140,6 +153,11 @@ impl Element for Surface {
             }
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             SurfaceSource::DmaBuf(frame) => {
+                let new_bounds = self.object_fit.get_bounds(bounds, frame.size);
+                window.paint_surface(new_bounds, frame.clone());
+            }
+            #[cfg(target_os = "android")]
+            SurfaceSource::HardwareBuffer(frame) => {
                 let new_bounds = self.object_fit.get_bounds(bounds, frame.size);
                 window.paint_surface(new_bounds, frame.clone());
             }

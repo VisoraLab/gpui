@@ -8,8 +8,8 @@ use crate::{
     IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId,
     ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement,
-    PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement,
-    Styled, TooltipId, Visibility, Window, WindowControlArea, element::ElementBox,
+    PinchEvent, Pixels, Point, Render, ScrollEvent, ScrollSource, SharedString, Size, Style,
+    StyleRefinement, Styled, TooltipId, Visibility, Window, WindowControlArea, element::ElementBox,
     geometry::PrecisePixels, point, size, window::ElementMouseListener,
 };
 use gpui_util::{ResultExt, collections::FxHashMap};
@@ -3129,13 +3129,13 @@ impl Interactivity {
                             .filter(&mut delta, event.touch_phase);
                     }
 
+                    // A wheel turned along the other axis scrolls the only one there is; a
+                    // finger moves the content with it, and never across.
+                    let cross_axis =
+                        !restrict_scroll_to_axis && event.source != ScrollSource::Touch;
                     let mut delta_x = match overflow.x {
                         Overflow::Scroll if !delta.x.is_zero() => delta.x,
-                        Overflow::Scroll
-                            if !restrict_scroll_to_axis && overflow.y != Overflow::Scroll =>
-                        {
-                            delta.y
-                        }
+                        Overflow::Scroll if cross_axis && overflow.y != Overflow::Scroll => delta.y,
                         Overflow::Visible
                         | Overflow::Clip
                         | Overflow::Hidden
@@ -3143,11 +3143,7 @@ impl Interactivity {
                     };
                     let mut delta_y = match overflow.y {
                         Overflow::Scroll if !delta.y.is_zero() => delta.y,
-                        Overflow::Scroll
-                            if !restrict_scroll_to_axis && overflow.x != Overflow::Scroll =>
-                        {
-                            delta.x
-                        }
+                        Overflow::Scroll if cross_axis && overflow.x != Overflow::Scroll => delta.x,
                         Overflow::Visible
                         | Overflow::Clip
                         | Overflow::Hidden
@@ -4012,8 +4008,8 @@ mod tests {
     use super::*;
     use crate::{
         AnyWindowHandle, AppContext as _, Context, Div, GestureTuning, InputEvent, IntoElement,
-        Keystroke, Modifiers, MouseMoveEvent, ScrollDelta, TestAppContext, TouchEvent, TouchId,
-        TouchPhase, UniformListScrollHandle, VisualTestContext, canvas, div,
+        Keystroke, Modifiers, MouseMoveEvent, ScrollDelta, ScrollSource, TestAppContext,
+        TouchEvent, TouchId, TouchPhase, UniformListScrollHandle, VisualTestContext, canvas, div,
         elements::interactivity::tooltip::DEFAULT_TOOLTIP_SHOW_DELAY, px, uniform_list,
         util::FluentBuilder as _,
     };
@@ -6239,6 +6235,26 @@ mod tests {
             },
             &[(mostly_x, point(-10., -4.)), (equal, point(-8., -8.))],
         );
+    }
+
+    #[gpui::test]
+    fn touch_pans_scroll_only_along_their_own_axis(cx: &mut TestAppContext) {
+        let mut check = |build, delta: Point<f32>| {
+            let (_, cx) = cx.add_window_view(|_, _| ScrollViewport { build });
+            let origin = cx.debug_bounds("content").unwrap().origin;
+            cx.simulate_event(ScrollEvent {
+                position: point(px(25.), px(25.)),
+                delta: ScrollDelta::Pixels(delta.map(px)),
+                touch_phase: TouchPhase::Started,
+                source: ScrollSource::Touch,
+                ..Default::default()
+            });
+            let moved = cx.debug_bounds("content").unwrap().origin - origin;
+            assert_eq!(moved, point(px(0.), px(0.)), "pan: {delta:?}");
+        };
+        // A finger moving across a list does not move it along.
+        check(|| div().id("y").overflow_y_scroll(), point(-10., 0.));
+        check(|| div().id("x").overflow_x_scroll(), point(0., -10.));
     }
 
     #[gpui::test]

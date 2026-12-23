@@ -670,6 +670,7 @@ impl IosWindowState {
                 bottom: px(self.keyboard_height.get()),
                 ..Default::default()
             },
+            system_gestures: Edges::default(),
             corner_radii: self.display_corner_radii(),
         }
     }

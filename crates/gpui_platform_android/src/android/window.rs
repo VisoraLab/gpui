@@ -543,7 +543,7 @@ fn appearance(app: &AndroidApp) -> WindowAppearance {
 }
 
 /// The insets of the window, in logical pixels. The safe area avoids both the system bars and
-/// the display's cutouts.
+/// the display's cutouts. The system gestures stay when the bars are hidden.
 fn read_insets(app: &AndroidApp, scale_factor: f32) -> WindowInsets {
     let edges = |kind| {
         app.window_insets(kind)
@@ -565,6 +565,7 @@ fn read_insets(app: &AndroidApp, scale_factor: f32) -> WindowInsets {
             left: bars.left.max(cutout.left),
         },
         ime: edges(InsetType::Ime),
+        system_gestures: edges(InsetType::MandatorySystemGestures),
         corner_radii: Corners::default(),
     }
 }

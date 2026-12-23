@@ -1225,6 +1225,8 @@ pub struct PaintSurface {
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub frame: std::sync::Arc<crate::DmaBufFrame>,
+    #[cfg(target_os = "android")]
+    pub frame: std::sync::Arc<crate::HardwareBufferFrame>,
 }
 
 impl From<PaintSurface> for Primitive {

@@ -486,6 +486,10 @@ impl PlatformWindow for AndroidWindow {
         self.0.renderer.borrow().gpu_specs()
     }
 
+    fn prepare_surface(&self, frame: &std::sync::Arc<gpui::HardwareBufferFrame>) -> bool {
+        self.0.renderer.borrow_mut().prepare_surface(frame)
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
 
     fn insets(&self) -> WindowInsets {

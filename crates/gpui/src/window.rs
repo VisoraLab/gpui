@@ -5930,6 +5930,41 @@ impl Window {
         self.platform_window.prepare_surface(frame)
     }
 
+    /// Paint a video frame into the scene for the next frame at the current z-index.
+    ///
+    /// Nothing is painted if the GPU cannot use the frame: check that with
+    /// [`Window::prepare_surface`]. This method should only be called as part of the
+    /// paint phase of element drawing.
+    #[cfg(target_os = "android")]
+    pub fn paint_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        frame: std::sync::Arc<crate::HardwareBufferFrame>,
+    ) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.rendered_frame.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            frame,
+        });
+    }
+
+    /// Makes a video frame available to the GPU that draws this window, and returns
+    /// whether [`Window::paint_surface`] can paint it.
+    ///
+    /// It cannot without Vulkan, or when this GPU cannot sample the layout the
+    /// producer chose, as some do for 10-bit video.
+    #[cfg(target_os = "android")]
+    pub fn prepare_surface(&self, frame: &std::sync::Arc<crate::HardwareBufferFrame>) -> bool {
+        self.platform_window.prepare_surface(frame)
+    }
+
     /// Add a node to the layout tree for the current frame. Takes the `Style` of the element for which
     /// layout is being requested, along with the layout ids of any children. This method is called during
     /// calls to the [`Element::request_layout`] trait method and enables any element to participate in layout.

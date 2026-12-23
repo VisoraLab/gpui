@@ -50,6 +50,8 @@ mod focus;
 mod geometry;
 mod gestures;
 mod global;
+#[cfg(target_os = "android")]
+mod hardware_buffer;
 mod image_format;
 mod input;
 mod inspector;
@@ -171,7 +173,8 @@ pub use element::{
     target_os = "macos",
     target_os = "ios",
     target_os = "linux",
-    target_os = "freebsd"
+    target_os = "freebsd",
+    target_os = "android"
 ))]
 pub use elements::surface;
 #[doc(hidden)]
@@ -214,6 +217,8 @@ pub use gpui_macros::{
 };
 pub use gpui_shared_string::SharedString;
 pub use gpui_util::arc_cow::ArcCow;
+#[cfg(target_os = "android")]
+pub use hardware_buffer::{HardwareBuffer, HardwareBufferFrame};
 pub use image_format::{ClipboardImagePreferences, ImageFormat, ImageFormatIter};
 pub use input::{ElementInputHandler, EntityInputHandler};
 pub use inspector::InspectorElementId;

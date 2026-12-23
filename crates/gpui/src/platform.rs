@@ -1311,6 +1311,12 @@ pub struct WindowInsets {
     /// (iOS: derived from `keyboardWillShow`/frame-change notifications.
     /// Android: `WindowInsets.Type.ime()`.)
     pub ime: Edges<Pixels>,
+    /// The bands along the edges where the system takes a swipe for itself, such
+    /// as going home or to the recent apps, even when its bars are hidden. A touch
+    /// that starts there may be taken from the app a few frames later, with a
+    /// cancelled phase. Zero where the platform has none or can't say.
+    /// (Android: `WindowInsets.Type.mandatorySystemGestures()`.)
+    pub system_gestures: Edges<Pixels>,
     /// The radii of the window's visible corners where the display rounds
     /// them, and zero where corners are square or the platform can't say.
     /// Content inset from an edge by `d` lines up with the display by using a

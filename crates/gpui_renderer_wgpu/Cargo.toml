@@ -59,6 +59,11 @@ wgpu = { workspace = true, default-features = true }
 [target.'cfg(target_os = "android")'.dependencies]
 # Vulkan calls wgpu does not wrap, needed to import hardware buffers. Same version as wgpu's.
 ash = { version = "0.38", default-features = false }
+# OpenGL ES, to convert the hardware buffers that Vulkan cannot sample. Same versions as
+# wgpu's, and loaded only when needed.
+glow = "0.18"
+khronos-egl = { version = "6", features = ["dynamic"] }
+ndk = { workspace = true, features = ["api-level-26"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys.workspace = true

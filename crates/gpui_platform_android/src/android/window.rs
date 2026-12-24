@@ -1,18 +1,19 @@
 //! The activity's window: its GPU surface, which Android destroys whenever the app leaves the
 //! screen and gives back when it returns, its size, insets and input.
 
-use super::{CallbackSlot, display::AndroidDisplay, events};
+use super::{CallbackSlot, display::AndroidDisplay, events, text_input};
 use android_activity::{
     AndroidApp, InputStatus, InsetType,
-    input::{InputEvent, KeyAction, KeyEvent, Keycode},
+    input::{InputEvent, KeyAction, KeyEvent, Keycode, TextInputState},
 };
 use anyhow::Context as _;
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, DevicePixels, DispatchEventResult, DrawOutcome,
     Edges, GpuSpecs, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformAtlas,
     PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowInsets, WindowParams, WindowVisibility, px,
+    PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowInsets, WindowParams,
+    WindowVisibility, px,
 };
 use gpui_renderer_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use ndk::{configuration::UiModeNight, native_window::NativeWindow};
@@ -48,7 +49,12 @@ pub(crate) struct WindowState {
     /// Whether the back button's press was handled, so that its release is too.
     back_handled: Cell<bool>,
     force_next_frame: Cell<bool>,
-    input_handler: RefCell<Option<PlatformInputHandler>>,
+    input_handler: CallbackSlot<PlatformInputHandler>,
+    /// The text input changed on its own: the keyboard's copy is to be updated, once GPUI is
+    /// done with the frame or the event, as the handler calls into it.
+    keyboard_outdated: Cell<bool>,
+    /// A keyboard edit is being applied: the changes it makes are the keyboard's own.
+    applying_keyboard: Cell<bool>,
     request_frame: CallbackSlot<Box<dyn FnMut(RequestFrameOptions)>>,
     input: CallbackSlot<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     active_status: CallbackSlot<Box<dyn FnMut(bool)>>,
@@ -94,7 +100,9 @@ impl AndroidWindow {
             active: Cell::new(true),
             back_handled: Cell::new(false),
             force_next_frame: Cell::new(true),
-            input_handler: RefCell::new(None),
+            input_handler: CallbackSlot::default(),
+            keyboard_outdated: Cell::new(false),
+            applying_keyboard: Cell::new(false),
             request_frame: CallbackSlot::default(),
             input: CallbackSlot::default(),
             active_status: CallbackSlot::default(),
@@ -224,11 +232,12 @@ impl WindowState {
                 ..Default::default()
             })
         });
+        self.update_keyboard();
     }
 
     /// Hands an input event to GPUI, and says whether it was used.
     pub(crate) fn handle_input(&self, event: &InputEvent<'_>) -> InputStatus {
-        match event {
+        let status = match event {
             InputEvent::MotionEvent(motion) => {
                 for touch in events::touches(motion, self.scale_factor.get()) {
                     self.dispatch(PlatformInput::Touch(touch));
@@ -236,22 +245,53 @@ impl WindowState {
                 InputStatus::Handled
             }
             InputEvent::KeyEvent(key) => self.handle_key(key),
-            // Text input comes with the soft keyboard, which isn't supported yet.
+            InputEvent::TextEvent(state) => {
+                self.apply_keyboard(state);
+                InputStatus::Handled
+            }
+            // The confirm key of the keyboard, whatever its label: Enter for GPUI.
+            InputEvent::TextAction(_) => {
+                self.press("enter");
+                InputStatus::Handled
+            }
             _ => InputStatus::Unhandled,
-        }
+        };
+        self.update_keyboard();
+        status
     }
 
-    /// Gives GPUI the back key, the only key handled so far. Every other key, such as the
-    /// volume, is left to Android.
+    /// Gives GPUI the back key, and the keys of a keyboard that GPUI's text inputs handle:
+    /// Enter and the deletions, which some soft keyboards send as keys. Every other key, such
+    /// as the volume, is left to Android.
     fn handle_key(&self, key: &KeyEvent<'_>) -> InputStatus {
-        if key.key_code() != Keycode::Back {
-            return InputStatus::Unhandled;
-        }
+        let name = match key.key_code() {
+            Keycode::Back => BACK_KEY,
+            Keycode::Enter | Keycode::NumpadEnter => "enter",
+            Keycode::Del => "backspace",
+            Keycode::ForwardDel => "delete",
+            _ => return InputStatus::Unhandled,
+        };
         let keystroke = Keystroke {
             modifiers: Modifiers::default(),
-            key: BACK_KEY.to_owned(),
+            key: name.to_owned(),
             key_char: None,
         };
+        if name != BACK_KEY {
+            match key.action() {
+                KeyAction::Down => {
+                    self.dispatch(PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke,
+                        is_held: key.repeat_count() > 0,
+                        prefer_character_input: false,
+                    }));
+                }
+                KeyAction::Up => {
+                    self.dispatch(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+                }
+                _ => {}
+            }
+            return InputStatus::Handled;
+        }
         match key.action() {
             KeyAction::Down => {
                 let result = self.dispatch(PlatformInput::KeyDown(KeyDownEvent {
@@ -271,6 +311,39 @@ impl WindowState {
             InputStatus::Handled
         } else {
             InputStatus::Unhandled
+        }
+    }
+
+    /// Presses and releases a key.
+    fn press(&self, key: &str) {
+        let keystroke = Keystroke {
+            modifiers: Modifiers::default(),
+            key: key.to_owned(),
+            key_char: None,
+        };
+        self.dispatch(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        self.dispatch(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+    }
+
+    /// Applies what the keyboard typed to the focused text input.
+    fn apply_keyboard(&self, state: &TextInputState) {
+        self.applying_keyboard.set(true);
+        self.input_handler
+            .with(|handler| text_input::apply(handler, state));
+        self.applying_keyboard.set(false);
+    }
+
+    /// Gives the keyboard the text input as it is now, if it changed on its own.
+    fn update_keyboard(&self) {
+        if !self.keyboard_outdated.replace(false) {
+            return;
+        }
+        if let Some(Some(state)) = self.input_handler.with(text_input::state_of) {
+            self.app.set_text_input_state(state);
         }
     }
 
@@ -372,11 +445,38 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        self.0.input_handler.replace(Some(input_handler));
+        self.0.input_handler.set(input_handler);
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
         self.0.input_handler.take()
+    }
+
+    fn show_soft_keyboard(&self) {
+        self.0.keyboard_outdated.set(true);
+        self.0.app.show_soft_input(false);
+    }
+
+    fn hide_soft_keyboard(&self) {
+        self.0.app.hide_soft_input(false);
+    }
+
+    fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
+        let (input_type, action, options) = text_input::editor_info(&configuration);
+        self.0.app.set_ime_editor_info(input_type, action, options);
+    }
+
+    fn text_input_state_changed(&self, change: TextInputStateChange) {
+        match change {
+            TextInputStateChange::FocusLost => self.0.app.hide_soft_input(false),
+            TextInputStateChange::FocusGained
+            | TextInputStateChange::SelectionChanged
+            | TextInputStateChange::ContentChanged => {
+                if !self.0.applying_keyboard.get() {
+                    self.0.keyboard_outdated.set(true);
+                }
+            }
+        }
     }
 
     fn prompt(

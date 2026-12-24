@@ -9,8 +9,58 @@
 use android_activity::input::{
     ImeOptions, InputType, TextInputAction as ImeAction, TextInputState, TextSpan,
 };
-use gpui::{Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration};
+use gpui::{
+    Autocapitalize, FocusId, PlatformInputHandler, TextInputAction, TextInputConfiguration,
+};
 use std::ops::Range;
+
+/// What the keyboard's copy of the text input is known to be, to tell its edits of the focused
+/// text input from those it made to an older copy.
+#[derive(Debug, Default)]
+pub(crate) struct KeyboardCopy {
+    /// The text input it is a copy of.
+    field: Option<FocusId>,
+    /// The text last given to the keyboard, until it reports it back. GameTextInput takes a
+    /// new state later, on Android's main thread: what it reports until then, such as its
+    /// own restart after Enter, comes from its previous copy, maybe of another text input.
+    sent: Option<String>,
+}
+
+/// What to do with an edit that the keyboard reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyboardEdit {
+    Apply,
+    /// Made to the copy of the text input that had the focus before: the keyboard is to be
+    /// given the focused one.
+    OtherField,
+    /// Made to a copy older than the last one given to the keyboard, which is on its way.
+    Stale,
+}
+
+impl KeyboardCopy {
+    /// To be called when the keyboard is given `text`, the text of `field`.
+    pub(crate) fn sent(&mut self, field: Option<FocusId>, text: String) {
+        self.field = field;
+        self.sent = Some(text);
+    }
+
+    /// The keyboard reports `text`, while `field` has the focus.
+    pub(crate) fn edit(&mut self, field: Option<FocusId>, text: &str) -> KeyboardEdit {
+        if field != self.field {
+            return KeyboardEdit::OtherField;
+        }
+        match self.sent.take_if(|sent| sent == text) {
+            Some(_) => KeyboardEdit::Apply,
+            None if self.sent.is_some() => KeyboardEdit::Stale,
+            None => KeyboardEdit::Apply,
+        }
+    }
+
+    /// The text input whose copy the keyboard has, or is about to have.
+    pub(crate) fn field(&self) -> Option<FocusId> {
+        self.field
+    }
+}
 
 /// The editable text of `handler`, with its selection and what is being composed, for the
 /// keyboard to show.
@@ -168,6 +218,32 @@ fn slice_utf16(text: &str, range: Range<usize>) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_of_an_older_copy_are_dropped_until_the_keyboard_has_the_new_one() {
+        let (title, season) = (Some(FocusId::default()), None);
+        let mut copy = KeyboardCopy::default();
+        copy.sent(title, "house of the dragon".to_owned());
+        assert_eq!(copy.edit(title, "house of the dragon"), KeyboardEdit::Apply);
+        assert_eq!(
+            copy.edit(title, "house of the dragons"),
+            KeyboardEdit::Apply
+        );
+
+        // Enter moves the focus on before the keyboard has the season.
+        assert_eq!(
+            copy.edit(season, "house of the dragons"),
+            KeyboardEdit::OtherField
+        );
+        copy.sent(season, "1".to_owned());
+        // The keyboard restarts on its copy of the title, then takes the season.
+        assert_eq!(
+            copy.edit(season, "house of the dragons"),
+            KeyboardEdit::Stale
+        );
+        assert_eq!(copy.edit(season, "1"), KeyboardEdit::Apply);
+        assert_eq!(copy.edit(season, "12"), KeyboardEdit::Apply);
+    }
 
     #[test]
     fn only_the_change_is_replaced() {

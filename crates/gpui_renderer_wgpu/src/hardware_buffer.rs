@@ -7,6 +7,9 @@
 //! against Vulkan directly, converts each frame once into a luma and a chroma texture at
 //! full size, both owned by wgpu, which the surface shader then draws like dma-bufs.
 //!
+//! Vulkan drivers may refuse layouts that their GPU knows: [`gles`] then copies the
+//! buffer, through OpenGL ES, to an RGBA one that Vulkan samples.
+//!
 //! The SPIR-V comes from the GLSL next to this file, built with the `glslc` of the
 //! Android NDK (`$ANDROID_NDK_HOME/shader-tools/<host>/glslc`):
 //!
@@ -22,6 +25,8 @@ use gpui_util::collections::FxHashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use wgpu::hal::{self, Device as _, api::Vulkan};
+
+mod gles;
 
 const VERTEX_SHADER: &[u8] = include_bytes!("hardware_buffer.vert.spv");
 const FRAGMENT_SHADER: &[u8] = include_bytes!("hardware_buffer.frag.spv");
@@ -53,6 +58,19 @@ pub(crate) struct HardwareBufferTextures {
     converters: FxHashMap<ConverterKey, Converter>,
     /// Conversions recorded, to keep until the GPU has run them.
     recorded: Vec<Conversion>,
+    /// Copies the buffers that Vulkan cannot sample.
+    gles: Gles,
+}
+
+/// Whether OpenGL ES can copy the buffers that Vulkan cannot sample.
+#[derive(Default)]
+enum Gles {
+    /// No buffer has needed it yet.
+    #[default]
+    Untried,
+    Ready(gles::Gles),
+    /// It could not be prepared: such buffers are refused.
+    Unavailable,
 }
 
 /// What converting any frame needs.
@@ -69,16 +87,36 @@ struct Shared {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ConverterKey {
     format: vk::Format,
-    external_format: u64,
-    components: [vk::ComponentSwizzle; 4],
-    x_chroma: vk::ChromaLocation,
-    y_chroma: vk::ChromaLocation,
-    filter: vk::Filter,
+    sampler: Sampler,
+}
+
+/// How a [`Converter`] samples its buffers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Sampler {
+    /// Through a YCbCr conversion, which keeps the values: a buffer of the producer.
+    Ycbcr {
+        external_format: u64,
+        components: [vk::ComponentSwizzle; 4],
+        x_chroma: vk::ChromaLocation,
+        y_chroma: vk::ChromaLocation,
+        filter: vk::Filter,
+    },
+    /// As it is: an RGBA copy of [`gles`], already in the order of the conversion.
+    Rgba,
+}
+
+/// The buffer that Vulkan imports for a frame.
+enum Imported<'a> {
+    /// That of the producer.
+    Frame(&'a ndk::hardware_buffer::HardwareBuffer),
+    /// A copy, which Vulkan can sample.
+    Copy(gles::Copied),
 }
 
 /// Converts the buffers of one layout. The conversion is part of the sampler, which
 /// is part of the descriptor set layout, hence of the pipeline.
 struct Converter {
+    /// Null for [`Sampler::Rgba`].
     conversion: vk::SamplerYcbcrConversion,
     sampler: vk::Sampler,
     set_layout: vk::DescriptorSetLayout,
@@ -92,6 +130,8 @@ struct Conversion {
     device: ash::Device,
     /// Keeps the buffer, and the producer from writing to it.
     _frame: Arc<HardwareBufferFrame>,
+    /// The copy that Vulkan imports instead, if any.
+    _copy: Option<gles::Copied>,
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
@@ -197,7 +237,36 @@ impl HardwareBufferTextures {
             unreachable!("created above");
         };
 
-        let buffer = frame.buffer.get();
+        let mut imported = Imported::Frame(frame.buffer.get());
+        let (mut format, mut allocation_size, mut memory_types) =
+            shared.properties(imported.buffer())?;
+        if !format
+            .format_features
+            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
+        {
+            let refused = || {
+                anyhow::anyhow!(
+                    "this GPU cannot sample hardware buffers of format {:?} ({:#x})",
+                    format.format,
+                    format.external_format
+                )
+            };
+            let Some(gles) = self.gles.get() else {
+                return Err(refused());
+            };
+            let copy = gles
+                .copy(frame.buffer.get())
+                .map_err(|error| error.context(refused()))?;
+            (format, allocation_size, memory_types) = shared.properties(copy.buffer())?;
+            anyhow::ensure!(
+                format
+                    .format_features
+                    .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE),
+                "this GPU cannot sample RGBA hardware buffers"
+            );
+            imported = Imported::Copy(copy);
+        }
+        let buffer = imported.buffer();
         let description = buffer.describe();
         let (width, height) = (
             u32::try_from(frame.size.width.0)?,
@@ -211,30 +280,13 @@ impl HardwareBufferTextures {
             description.width,
             description.height
         );
-
-        let mut format = vk::AndroidHardwareBufferFormatPropertiesANDROID::default();
-        let (allocation_size, memory_types) = {
-            let mut properties =
-                vk::AndroidHardwareBufferPropertiesANDROID::default().push_next(&mut format);
-            // SAFETY: the buffer is valid for as long as `frame` lives, and the
-            // extension is enabled (`Shared::new`).
-            unsafe {
-                shared
-                    .buffers
-                    .get_android_hardware_buffer_properties(buffer.as_ptr().cast(), &mut properties)
-            }
-            .context("cannot read the properties of a hardware buffer")?;
-            (properties.allocation_size, properties.memory_type_bits)
+        let key = match imported {
+            Imported::Frame(_) => ConverterKey::new(&format, frame.chroma_offset),
+            Imported::Copy(_) => ConverterKey {
+                format: format.format,
+                sampler: Sampler::Rgba,
+            },
         };
-        anyhow::ensure!(
-            format
-                .format_features
-                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE),
-            "this GPU cannot sample hardware buffers of format {:?} ({:#x})",
-            format.format,
-            format.external_format
-        );
-        let key = ConverterKey::new(&format, frame.chroma_offset);
         let converter = match self.converters.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(shared.converter(&key)?),
@@ -248,6 +300,7 @@ impl HardwareBufferTextures {
         let mut conversion = Conversion {
             device: shared.device.clone(),
             _frame: Arc::clone(frame),
+            _copy: None,
             image: vk::Image::null(),
             memory: vk::DeviceMemory::null(),
             view: vk::ImageView::null(),
@@ -296,6 +349,9 @@ impl HardwareBufferTextures {
             [luma, chroma]
                 .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()))
         };
+        if let Imported::Copy(copy) = imported {
+            conversion._copy = Some(copy);
+        }
         self.frames.push(ImportedFrame {
             frame: Arc::clone(frame),
             views,
@@ -388,6 +444,34 @@ impl Drop for HardwareBufferTextures {
     }
 }
 
+impl Gles {
+    /// Prepares OpenGL ES the first time, and remembers if it cannot be.
+    fn get(&mut self) -> Option<&gles::Gles> {
+        if let Self::Untried = self {
+            *self = match gles::Gles::new() {
+                Ok(gles) => Self::Ready(gles),
+                Err(error) => {
+                    log::info!("cannot copy hardware buffers through OpenGL ES: {error:#}");
+                    Self::Unavailable
+                }
+            };
+        }
+        match self {
+            Self::Ready(gles) => Some(gles),
+            Self::Untried | Self::Unavailable => None,
+        }
+    }
+}
+
+impl Imported<'_> {
+    fn buffer(&self) -> &ndk::hardware_buffer::HardwareBuffer {
+        match self {
+            Self::Frame(buffer) => buffer,
+            Self::Copy(copy) => copy.buffer(),
+        }
+    }
+}
+
 impl Shared {
     fn new(device: &wgpu::Device) -> Result<Self> {
         // SAFETY: the raw device is cloned, not destroyed: wgpu owns it.
@@ -468,6 +552,32 @@ impl Shared {
         Ok(shared)
     }
 
+    /// How Vulkan sees `buffer`: its format, the size of its memory and the memory
+    /// types that can hold it.
+    fn properties(
+        &self,
+        buffer: &ndk::hardware_buffer::HardwareBuffer,
+    ) -> Result<(
+        vk::AndroidHardwareBufferFormatPropertiesANDROID<'static>,
+        vk::DeviceSize,
+        u32,
+    )> {
+        let mut format = vk::AndroidHardwareBufferFormatPropertiesANDROID::default();
+        let (allocation_size, memory_types) = {
+            let mut properties =
+                vk::AndroidHardwareBufferPropertiesANDROID::default().push_next(&mut format);
+            // SAFETY: the buffer is valid while borrowed, and the extension is enabled
+            // (`Shared::new`).
+            unsafe {
+                self.buffers
+                    .get_android_hardware_buffer_properties(buffer.as_ptr().cast(), &mut properties)
+            }
+            .context("cannot read the properties of a hardware buffer")?;
+            (properties.allocation_size, properties.memory_type_bits)
+        };
+        Ok((format, allocation_size, memory_types))
+    }
+
     /// Creates what converts buffers described by `key`.
     fn converter(&self, key: &ConverterKey) -> Result<Converter> {
         let device = &self.device;
@@ -483,32 +593,48 @@ impl Shared {
         // which destroys it if a later one fails.
         let result = unsafe {
             (|| {
-                let mut external =
-                    vk::ExternalFormatANDROID::default().external_format(key.external_format);
-                let [r, g, b, a] = key.components;
-                let info = vk::SamplerYcbcrConversionCreateInfo::default()
-                    .format(key.format)
-                    // Keeps the values: the surface shader applies the frame's matrix.
-                    .ycbcr_model(vk::SamplerYcbcrModelConversion::RGB_IDENTITY)
-                    .ycbcr_range(vk::SamplerYcbcrRange::ITU_FULL)
-                    .components(vk::ComponentMapping { r, g, b, a })
-                    .x_chroma_offset(key.x_chroma)
-                    .y_chroma_offset(key.y_chroma)
-                    .chroma_filter(key.filter)
-                    .force_explicit_reconstruction(false)
-                    .push_next(&mut external);
-                converter.conversion = device.create_sampler_ycbcr_conversion(&info, None)?;
+                let filter = match key.sampler {
+                    Sampler::Ycbcr {
+                        external_format,
+                        components: [r, g, b, a],
+                        x_chroma,
+                        y_chroma,
+                        filter,
+                    } => {
+                        let mut external =
+                            vk::ExternalFormatANDROID::default().external_format(external_format);
+                        let info = vk::SamplerYcbcrConversionCreateInfo::default()
+                            .format(key.format)
+                            // Keeps the values: the surface shader applies the frame's
+                            // matrix.
+                            .ycbcr_model(vk::SamplerYcbcrModelConversion::RGB_IDENTITY)
+                            .ycbcr_range(vk::SamplerYcbcrRange::ITU_FULL)
+                            .components(vk::ComponentMapping { r, g, b, a })
+                            .x_chroma_offset(x_chroma)
+                            .y_chroma_offset(y_chroma)
+                            .chroma_filter(filter)
+                            .force_explicit_reconstruction(false)
+                            .push_next(&mut external);
+                        converter.conversion =
+                            device.create_sampler_ycbcr_conversion(&info, None)?;
+                        filter
+                    }
+                    // The copy has the size of the targets: each pixel samples its own.
+                    Sampler::Rgba => vk::Filter::NEAREST,
+                };
 
                 let mut conversion =
                     vk::SamplerYcbcrConversionInfo::default().conversion(converter.conversion);
-                let info = vk::SamplerCreateInfo::default()
-                    .mag_filter(key.filter)
-                    .min_filter(key.filter)
+                let mut info = vk::SamplerCreateInfo::default()
+                    .mag_filter(filter)
+                    .min_filter(filter)
                     .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
                     .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
                     .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .push_next(&mut conversion);
+                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE);
+                if converter.conversion != vk::SamplerYcbcrConversion::null() {
+                    info = info.push_next(&mut conversion);
+                }
                 converter.sampler = device.create_sampler(&info, None)?;
 
                 let samplers = [converter.sampler];
@@ -630,18 +756,20 @@ impl ConverterKey {
         let vk::ComponentMapping { r, g, b, a } = format.sampler_ycbcr_conversion_components;
         Self {
             format: format.format,
-            external_format: if format.format == vk::Format::UNDEFINED {
-                format.external_format
-            } else {
-                0
-            },
-            components: [r, g, b, a],
-            x_chroma: location(chroma_offset[0], format.suggested_x_chroma_offset),
-            y_chroma: location(chroma_offset[1], format.suggested_y_chroma_offset),
-            filter: if linear {
-                vk::Filter::LINEAR
-            } else {
-                vk::Filter::NEAREST
+            sampler: Sampler::Ycbcr {
+                external_format: if format.format == vk::Format::UNDEFINED {
+                    format.external_format
+                } else {
+                    0
+                },
+                components: [r, g, b, a],
+                x_chroma: location(chroma_offset[0], format.suggested_x_chroma_offset),
+                y_chroma: location(chroma_offset[1], format.suggested_y_chroma_offset),
+                filter: if linear {
+                    vk::Filter::LINEAR
+                } else {
+                    vk::Filter::NEAREST
+                },
             },
         }
     }
@@ -683,8 +811,13 @@ impl Conversion {
         memory_types: u32,
     ) -> Result<()> {
         let device = &shared.device;
-        let mut external =
-            vk::ExternalFormatANDROID::default().external_format(key.external_format);
+        let external_format = match key.sampler {
+            Sampler::Ycbcr {
+                external_format, ..
+            } => external_format,
+            Sampler::Rgba => 0,
+        };
+        let mut external = vk::ExternalFormatANDROID::default().external_format(external_format);
         let mut external_memory = vk::ExternalMemoryImageCreateInfo::default()
             .handle_types(vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID);
         let info = vk::ImageCreateInfo::default()
@@ -721,12 +854,14 @@ impl Conversion {
 
             let mut conversion =
                 vk::SamplerYcbcrConversionInfo::default().conversion(converter.conversion);
-            let info = vk::ImageViewCreateInfo::default()
+            let mut info = vk::ImageViewCreateInfo::default()
                 .image(self.image)
                 .view_type(vk::ImageViewType::TYPE_2D)
                 .format(format.format)
-                .subresource_range(color_range())
-                .push_next(&mut conversion);
+                .subresource_range(color_range());
+            if converter.conversion != vk::SamplerYcbcrConversion::null() {
+                info = info.push_next(&mut conversion);
+            }
             self.view = device.create_image_view(&info, None)?;
 
             // Some GPUs need a descriptor per plane for a YCbCr image.

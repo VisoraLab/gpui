@@ -1,7 +1,12 @@
 //! The activity's window: its GPU surface, which Android destroys whenever the app leaves the
 //! screen and gives back when it returns, its size, insets and input.
 
-use super::{CallbackSlot, display::AndroidDisplay, events, text_input};
+use super::{
+    CallbackSlot,
+    display::AndroidDisplay,
+    events,
+    text_input::{self, KeyboardEdit},
+};
 use android_activity::{
     AndroidApp, InputStatus, InsetType,
     input::{InputEvent, KeyAction, KeyEvent, Keycode, TextInputState},
@@ -9,11 +14,11 @@ use android_activity::{
 use anyhow::Context as _;
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, DevicePixels, DispatchEventResult, DrawOutcome,
-    Edges, FocusId, GpuSpecs, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration,
-    TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowInsets,
-    WindowParams, WindowVisibility, px,
+    Edges, GpuSpecs, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
+    PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowInsets, WindowParams,
+    WindowVisibility, px,
 };
 use gpui_renderer_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use ndk::{configuration::UiModeNight, native_window::NativeWindow};
@@ -55,10 +60,9 @@ pub(crate) struct WindowState {
     keyboard_outdated: Cell<bool>,
     /// A keyboard edit is being applied: the changes it makes are the keyboard's own.
     applying_keyboard: Cell<bool>,
-    /// The text input whose copy the keyboard has. Once the focus moves to another, the
-    /// keyboard's edits, made to the copy of the previous one, are dropped until it has the
-    /// new one.
-    keyboard_field: Cell<Option<FocusId>>,
+    /// What the keyboard's copy is of: its edits made to another, or to an older copy, are
+    /// dropped until it has the focused text input as it is.
+    keyboard_copy: RefCell<text_input::KeyboardCopy>,
     request_frame: CallbackSlot<Box<dyn FnMut(RequestFrameOptions)>>,
     input: CallbackSlot<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     active_status: CallbackSlot<Box<dyn FnMut(bool)>>,
@@ -107,7 +111,7 @@ impl AndroidWindow {
             input_handler: CallbackSlot::default(),
             keyboard_outdated: Cell::new(false),
             applying_keyboard: Cell::new(false),
-            keyboard_field: Cell::new(None),
+            keyboard_copy: RefCell::default(),
             request_frame: CallbackSlot::default(),
             input: CallbackSlot::default(),
             active_status: CallbackSlot::default(),
@@ -340,9 +344,13 @@ impl WindowState {
             .input_handler
             .with(|handler| handler.focus_id())
             .flatten();
-        if field != self.keyboard_field.get() {
-            self.keyboard_outdated.set(true);
-            return;
+        match self.keyboard_copy.borrow_mut().edit(field, &state.text) {
+            KeyboardEdit::Apply => {}
+            KeyboardEdit::OtherField => {
+                self.keyboard_outdated.set(true);
+                return;
+            }
+            KeyboardEdit::Stale => return,
         }
         self.applying_keyboard.set(true);
         self.input_handler
@@ -361,7 +369,9 @@ impl WindowState {
         else {
             return;
         };
-        self.keyboard_field.set(field);
+        self.keyboard_copy
+            .borrow_mut()
+            .sent(field, state.text.clone());
         self.app.set_text_input_state(state);
     }
 
@@ -463,7 +473,7 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        if input_handler.focus_id() != self.0.keyboard_field.get() {
+        if input_handler.focus_id() != self.0.keyboard_copy.borrow().field() {
             self.0.keyboard_outdated.set(true);
         }
         self.0.input_handler.set(input_handler);

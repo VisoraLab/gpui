@@ -118,6 +118,13 @@ pub struct GestureTuning {
     /// How long a touch must remain within [`Self::touch_slop`] to be
     /// recognized as a long press.
     pub long_press_duration: Duration,
+    /// How long a touch must remain within [`Self::touch_slop`] before the
+    /// elements under it show as pressed (`active` styles), so that a touch
+    /// starting a pan doesn't flash them. Android's `TAP_TIMEOUT`.
+    pub press_delay: Duration,
+    /// How long a tap released before [`Self::press_delay`] still shows the
+    /// elements it hit as pressed, so that every tap is seen.
+    pub min_press_duration: Duration,
     /// How scroll momentum decelerates after a fling.
     pub scroll_physics: ScrollPhysics,
     /// Minimum release velocity, in pixels per second, required to start
@@ -132,6 +139,8 @@ impl Default for GestureTuning {
             multi_tap_interval: Duration::from_millis(400),
             multi_tap_slop: px(16.),
             long_press_duration: Duration::from_millis(500),
+            press_delay: Duration::from_millis(100),
+            min_press_duration: Duration::from_millis(100),
             scroll_physics: ScrollPhysics::ios(),
             min_fling_velocity: 50.,
         }
@@ -453,6 +462,14 @@ pub(crate) enum RecognizedTouchGesture {
     },
     TouchDrag(TouchDragEvent),
     LongPress(LongPressEvent),
+}
+
+/// Shows the elements under a touch as pressed, or stops showing them so:
+/// dispatched to `active` styles alone, since a tap reaches click listeners
+/// only once released. A press is dispatched at the mouse position.
+pub(crate) enum TouchPressEvent {
+    Pressed,
+    Released,
 }
 
 enum TouchGestureState {
@@ -866,6 +883,19 @@ impl TouchGestureRecognizer {
             },
         }
         recognized
+    }
+
+    /// The touch that may still be a tap, and where it started: the elements
+    /// there may show as pressed.
+    pub(crate) fn pending_press(&self) -> Option<(TouchId, Point<Pixels>)> {
+        let TouchGestureState::Pending { touch, .. } = &self.state else {
+            return None;
+        };
+        Some((touch.id, touch.start_position))
+    }
+
+    pub(crate) fn tuning(&self) -> &GestureTuning {
+        &self.tuning
     }
 
     pub(crate) fn pending_long_press(&self) -> Option<(TouchId, Duration)> {

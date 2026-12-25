@@ -6871,7 +6871,14 @@ impl Window {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
                 self.mouse_position = scroll_wheel.position;
                 cx.propagate();
+                self.default_prevented = false;
+                let released = scroll_wheel.touch_phase == crate::TouchPhase::Ended;
                 self.dispatch_mouse_event(&scroll_wheel, cx);
+                // A listener took the pan for itself: what it moved does not fling, and
+                // the next touch is not one that catches the fling, which never taps.
+                if released && self.default_prevented {
+                    self.touch_gestures.stop_momentum();
+                }
             }
             RecognizedTouchGesture::Tap { down, up } => {
                 self.mouse_position = up.position;

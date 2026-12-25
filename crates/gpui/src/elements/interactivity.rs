@@ -6683,6 +6683,100 @@ mod tests {
         assert_eq!(test.clicks.get(), 0);
     }
 
+    /// A 50px button in the corner of an area that takes the touch pans for itself, such
+    /// as a drawer that follows the finger, when `claims` is set.
+    struct PanTaker {
+        claims: bool,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for PanTaker {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let claims = self.claims;
+            let clicks = self.clicks.clone();
+            div()
+                .size_full()
+                .on_scroll(move |event, window, _| {
+                    if claims && event.touch_phase == TouchPhase::Ended {
+                        window.prevent_default();
+                    }
+                })
+                .child(
+                    div()
+                        .id("button")
+                        .size(px(50.))
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                )
+        }
+    }
+
+    /// Flings a pan sideways, then taps the button at once: whether the tap is seen.
+    fn tap_after_fling(cx: &mut TestAppContext, claims: bool) -> bool {
+        let clicks = Rc::new(Cell::new(0));
+        let window = AnyWindowHandle::from(cx.add_window({
+            let clicks = clicks.clone();
+            move |_, _| PanTaker { claims, clicks }
+        }));
+        let touch = |cx: &mut TestAppContext, phase, x: f32| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position: point(px(x), px(100.)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        touch(cx, TouchPhase::Started, 100.);
+        for x in [140., 180., 220., 260.] {
+            cx.executor().advance_clock(Duration::from_millis(8));
+            touch(cx, TouchPhase::Moved, x);
+        }
+        touch(cx, TouchPhase::Ended, 260.);
+        let tap = |cx: &mut TestAppContext, phase| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(2),
+                        phase,
+                        position: point(px(10.), px(10.)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+        };
+        tap(cx, TouchPhase::Started);
+        tap(cx, TouchPhase::Ended);
+        clicks.get() == 1
+    }
+
+    #[gpui::test]
+    fn a_claimed_pan_release_does_not_fling(cx: &mut TestAppContext) {
+        assert!(
+            !tap_after_fling(cx, false),
+            "a touch that catches a fling is never a tap"
+        );
+        assert!(
+            tap_after_fling(cx, true),
+            "the pan was taken: nothing flings, and the next touch taps"
+        );
+    }
+
     #[gpui::test]
     fn cancelled_touch_stops_showing_active_style(cx: &mut TestAppContext) {
         let test = TouchPressTest::new(cx);

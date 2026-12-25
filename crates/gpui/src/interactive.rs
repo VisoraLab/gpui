@@ -637,7 +637,10 @@ pub struct ScrollEvent {
     /// The modifiers that were held down when the scroll happened.
     pub modifiers: Modifiers,
 
-    /// The phase of the scroll gesture.
+    /// The phase of the scroll gesture. A listener that calls
+    /// [`Window::prevent_default`](crate::Window::prevent_default) on the
+    /// [`TouchPhase::Ended`] event of a touch pan keeps it from flinging, for a pan it
+    /// took for itself.
     pub touch_phase: TouchPhase,
 
     /// The kind of input that produced this scroll.

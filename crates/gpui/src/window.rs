@@ -41,8 +41,10 @@ use crate::{
 #[cfg(target_os = "macos")]
 use crate::{SystemWindowTab, SystemWindowTabController};
 
-use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
-use crate::interactive::TouchEvent;
+use crate::gestures::{
+    GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer, TouchPressEvent,
+};
+use crate::interactive::{TouchEvent, TouchId};
 use anyhow::{Context as _, Result, anyhow};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
@@ -1149,6 +1151,21 @@ enum InputModality {
     Touch,
 }
 
+/// How the touch being recognized shows the elements under it as pressed
+/// (`active` styles), since its tap reaches them only once released.
+enum TouchPress {
+    /// No touch shows as pressed.
+    Idle,
+    /// The touch may still start a pan: it shows as pressed once it has
+    /// stayed still for [`GestureTuning::press_delay`].
+    Waiting { touch: TouchId, _timer: Task<()> },
+    /// The touch shows as pressed until it resolves.
+    Shown(TouchId),
+    /// A tap released before it showed as pressed, which shows so for
+    /// [`GestureTuning::min_press_duration`].
+    Lingering(Task<()>),
+}
+
 /// What painting a glyph needs from the window.
 pub(crate) struct GlyphPaintState {
     content_mask: ContentMask<ScaledPixels>,
@@ -1341,6 +1358,7 @@ pub struct Window {
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
+    touch_press: TouchPress,
     refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     focus: Option<FocusId>,
@@ -2514,6 +2532,7 @@ impl Window {
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
+            touch_press: TouchPress::Idle,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
@@ -6430,6 +6449,26 @@ impl Window {
             )));
     }
 
+    /// Registers a listener of [`TouchPressEvent`]s, which only `active`
+    /// styles follow, during paint like [`Self::on_mouse_event`].
+    pub(crate) fn on_touch_press(
+        &mut self,
+        mut listener: impl FnMut(&TouchPressEvent, DispatchPhase, &mut Window, &mut App) + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
+        self.rendered_frame
+            .records
+            .current()
+            .mouse_listeners
+            .push(AnyMouseListener::Window(Box::new(
+                move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+                    if let Some(event) = event.downcast_ref() {
+                        listener(event, phase, window, cx)
+                    }
+                },
+            )));
+    }
+
     pub(crate) fn on_element_mouse_event(
         &mut self,
         hitbox: &Hitbox,
@@ -6799,11 +6838,16 @@ impl Window {
         {
             self.long_press_capture = None;
         }
-        let mut tapped = false;
+        let mut tap = None;
         for gesture in recognized_gestures {
-            tapped |= matches!(gesture, RecognizedTouchGesture::Tap { .. });
+            if let RecognizedTouchGesture::Tap { up, .. } = &gesture {
+                tap = Some(up.position);
+            }
             self.dispatch_recognized_touch_gesture(gesture, cx);
         }
+        let started = (event.phase == crate::TouchPhase::Started).then_some(event.id);
+        self.update_touch_press(started, tap, cx);
+        let tapped = tap.is_some();
         if event.phase == crate::TouchPhase::Started {
             self.schedule_long_press_timer(cx);
         } else if self.touch_gestures.pending_long_press().is_none() {
@@ -6886,6 +6930,7 @@ impl Window {
                 window.long_press_timer.take();
                 if let Some(gesture) = window.touch_gestures.offer_long_press(touch_id) {
                     window.dispatch_recognized_touch_gesture(gesture, cx);
+                    window.update_touch_press(None, None, cx);
                 }
             })
             .with_context(|| {
@@ -6896,6 +6941,109 @@ impl Window {
             })
             .log_err();
         }));
+    }
+
+    /// Brings the touch press in line with the recognizer, after it handled a
+    /// touch, `started` if it began one, and `tap` if it recognized a tap there.
+    fn update_touch_press(
+        &mut self,
+        started: Option<TouchId>,
+        tap: Option<Point<Pixels>>,
+        cx: &mut App,
+    ) {
+        let pending = self.touch_gestures.pending_press().map(|(touch, _)| touch);
+        self.touch_press = match mem::replace(&mut self.touch_press, TouchPress::Idle) {
+            TouchPress::Waiting { touch, _timer } if pending == Some(touch) => {
+                TouchPress::Waiting { touch, _timer }
+            }
+            TouchPress::Shown(touch) if pending == Some(touch) => TouchPress::Shown(touch),
+            TouchPress::Lingering(timer) if started.is_none() => TouchPress::Lingering(timer),
+            TouchPress::Waiting { .. } => match tap {
+                // Pressed after the tap's own release, which would end it.
+                Some(position) => {
+                    self.dispatch_touch_press(TouchPressEvent::Pressed, Some(position), cx);
+                    TouchPress::Lingering(self.spawn_touch_press_release(cx))
+                }
+                None => TouchPress::Idle,
+            },
+            TouchPress::Shown(_) | TouchPress::Lingering(_) => {
+                self.dispatch_touch_press(TouchPressEvent::Released, None, cx);
+                TouchPress::Idle
+            }
+            TouchPress::Idle => TouchPress::Idle,
+        };
+        if let Some(touch) = started
+            && pending == Some(touch)
+            && matches!(self.touch_press, TouchPress::Idle)
+        {
+            let delay = self.touch_gestures.tuning().press_delay;
+            let timer = self.spawn(cx, async move |cx| {
+                cx.background_executor.timer(delay).await;
+                cx.update(move |window, cx| window.show_touch_press(touch, cx))
+                    .with_context(|| {
+                        format!(
+                            "showing a touch press in window {:?}",
+                            cx.window_handle().window_id()
+                        )
+                    })
+                    .log_err();
+            });
+            self.touch_press = TouchPress::Waiting {
+                touch,
+                _timer: timer,
+            };
+        }
+    }
+
+    /// Shows the elements under `touch` as pressed, if it still waits to.
+    fn show_touch_press(&mut self, touch: TouchId, cx: &mut App) {
+        let TouchPress::Waiting { touch: waiting, .. } = &self.touch_press else {
+            return;
+        };
+        let Some((pending, position)) = self.touch_gestures.pending_press() else {
+            return;
+        };
+        if *waiting != touch || pending != touch {
+            return;
+        }
+        self.touch_press = TouchPress::Shown(touch);
+        self.dispatch_touch_press(TouchPressEvent::Pressed, Some(position), cx);
+    }
+
+    /// Ends a tap's press after [`GestureTuning::min_press_duration`].
+    fn spawn_touch_press_release(&mut self, cx: &mut App) -> Task<()> {
+        let duration = self.touch_gestures.tuning().min_press_duration;
+        self.spawn(cx, async move |cx| {
+            cx.background_executor.timer(duration).await;
+            cx.update(|window, cx| {
+                if matches!(window.touch_press, TouchPress::Lingering(_)) {
+                    window.touch_press = TouchPress::Idle;
+                    window.dispatch_touch_press(TouchPressEvent::Released, None, cx);
+                }
+            })
+            .with_context(|| {
+                format!(
+                    "ending a touch press in window {:?}",
+                    cx.window_handle().window_id()
+                )
+            })
+            .log_err();
+        })
+    }
+
+    /// Dispatches a press to the elements at `position`, or a release.
+    fn dispatch_touch_press(
+        &mut self,
+        event: TouchPressEvent,
+        position: Option<Point<Pixels>>,
+        cx: &mut App,
+    ) {
+        if let Some(position) = position {
+            self.mouse_position = position;
+        }
+        cx.propagate();
+        self.default_prevented = false;
+        self.dispatch_mouse_event(&event, cx);
     }
 
     fn schedule_touch_momentum_tick(&mut self) {

@@ -10,7 +10,7 @@ use crate::{
     MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement,
     PinchEvent, Pixels, Point, Render, ScrollEvent, ScrollSource, SharedString, Size, Style,
     StyleRefinement, Styled, TooltipId, Visibility, Window, WindowControlArea, element::ElementBox,
-    geometry::PrecisePixels, point, size, window::ElementMouseListener,
+    geometry::PrecisePixels, gestures::TouchPressEvent, point, size, window::ElementMouseListener,
 };
 use gpui_util::{ResultExt, collections::FxHashMap};
 use refineable::Refineable;
@@ -3030,20 +3030,43 @@ impl Interactivity {
                     .as_ref()
                     .and_then(|group_active| GroupHitboxes::get(&group_active.group, window, cx));
                 let hitbox = hitbox.clone();
+                let active_state = active_state.clone();
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
                     if phase == DispatchPhase::Bubble && !window.default_prevented() {
-                        let group_hovered = active_group_hitbox
-                            .as_ref()
-                            .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
-                        let element_hovered = hitbox.is_hovered(window);
-                        if group_hovered || element_hovered {
-                            *active_state.borrow_mut() = ElementClickedState {
-                                group: group_hovered,
-                                element: element_hovered,
-                            };
+                        press_active_state(
+                            &active_state,
+                            active_group_hitbox.as_ref(),
+                            &hitbox,
+                            window,
+                        );
+                    }
+                });
+            }
+
+            // Only styles follow a touch press: no listener for elements without them.
+            if self.active_style.is_some() || self.group_active_style.is_some() {
+                let active_group_hitbox = self
+                    .group_active_style
+                    .as_ref()
+                    .and_then(|group_active| GroupHitboxes::get(&group_active.group, window, cx));
+                let hitbox = hitbox.clone();
+                window.on_touch_press(move |event, phase, window, _cx| match (event, phase) {
+                    (TouchPressEvent::Pressed, DispatchPhase::Bubble) => {
+                        press_active_state(
+                            &active_state,
+                            active_group_hitbox.as_ref(),
+                            &hitbox,
+                            window,
+                        );
+                    }
+                    (TouchPressEvent::Released, DispatchPhase::Capture) => {
+                        if active_state.borrow().is_clicked() {
+                            *active_state.borrow_mut() = ElementClickedState::default();
                             window.refresh();
                         }
                     }
+                    (TouchPressEvent::Pressed, DispatchPhase::Capture)
+                    | (TouchPressEvent::Released, DispatchPhase::Bubble) => {}
                 });
             }
         }
@@ -4000,6 +4023,24 @@ impl ScrollHandle {
     /// Get the count of children for scrollable item.
     pub fn children_count(&self) -> usize {
         self.0.borrow().child_bounds.len()
+    }
+}
+
+/// Shows an element, or its active group, as pressed if a press there hits it.
+fn press_active_state(
+    active_state: &RefCell<ElementClickedState>,
+    active_group_hitbox: Option<&GroupHitbox>,
+    hitbox: &Hitbox,
+    window: &mut Window,
+) {
+    let group_hovered = active_group_hitbox.is_some_and(|group| group.is_hovered(window));
+    let element_hovered = hitbox.is_hovered(window);
+    if group_hovered || element_hovered {
+        *active_state.borrow_mut() = ElementClickedState {
+            group: group_hovered,
+            element: element_hovered,
+        };
+        window.refresh();
     }
 }
 
@@ -6488,6 +6529,174 @@ mod tests {
         assert_eq!(element_width.get(), px(20.), "active style while pressed");
         release(cx, point(px(5.), px(5.)));
         assert_eq!(element_width.get(), px(10.));
+    }
+
+    /// A 50px button that grows to 80px wide while it shows as active, and counts its clicks.
+    struct TouchPressButton {
+        width: Rc<Cell<Pixels>>,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for TouchPressButton {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let width = self.width.clone();
+            let clicks = self.clicks.clone();
+            div().size_full().child(
+                div()
+                    .id("button")
+                    .size(px(50.))
+                    .active(|style| style.w(px(80.)))
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                    .child(canvas(
+                        move |bounds, _, _| width.set(bounds.size.width),
+                        |_, _, _, _| {},
+                    )),
+            )
+        }
+    }
+
+    struct TouchPressTest {
+        window: AnyWindowHandle,
+        width: Rc<Cell<Pixels>>,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl TouchPressTest {
+        fn new(cx: &mut TestAppContext) -> Self {
+            let width = Rc::new(Cell::new(px(0.)));
+            let clicks = Rc::new(Cell::new(0));
+            let window = AnyWindowHandle::from(cx.add_window({
+                let width = width.clone();
+                let clicks = clicks.clone();
+                move |_, _| TouchPressButton { width, clicks }
+            }));
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            Self {
+                window,
+                width,
+                clicks,
+            }
+        }
+
+        /// Dispatches a touch at `position`, then draws the window.
+        fn touch(&self, cx: &mut TestAppContext, phase: TouchPhase, position: Point<Pixels>) {
+            cx.update_window(self.window, |_, window, cx| {
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                        timestamp: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+
+        /// Lets `duration` pass, then draws the window.
+        fn wait(&self, cx: &mut TestAppContext, duration: Duration) {
+            cx.executor().advance_clock(duration);
+            cx.run_until_parked();
+            cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+
+        fn is_active(&self) -> bool {
+            self.width.get() == px(80.)
+        }
+    }
+
+    #[gpui::test]
+    fn touch_shows_active_style_after_press_delay_until_release(cx: &mut TestAppContext) {
+        let test = TouchPressTest::new(cx);
+        let position = point(px(10.), px(10.));
+        let tuning = GestureTuning::default();
+
+        test.touch(cx, TouchPhase::Started, position);
+        assert!(
+            !test.is_active(),
+            "a touch may still pan before the press delay"
+        );
+        test.wait(cx, tuning.press_delay + Duration::from_millis(1));
+        assert!(test.is_active(), "a still touch shows as pressed");
+
+        test.touch(cx, TouchPhase::Ended, position);
+        assert!(!test.is_active(), "a released press stops showing");
+        assert_eq!(test.clicks.get(), 1);
+        test.wait(cx, tuning.min_press_duration + Duration::from_millis(1));
+        assert!(!test.is_active());
+    }
+
+    #[gpui::test]
+    fn quick_tap_shows_active_style_briefly(cx: &mut TestAppContext) {
+        let test = TouchPressTest::new(cx);
+        let position = point(px(10.), px(10.));
+
+        test.touch(cx, TouchPhase::Started, position);
+        test.touch(cx, TouchPhase::Ended, position);
+        assert_eq!(test.clicks.get(), 1);
+        assert!(
+            test.is_active(),
+            "a tap shorter than the press delay is still seen"
+        );
+
+        test.wait(
+            cx,
+            GestureTuning::default().min_press_duration + Duration::from_millis(1),
+        );
+        assert!(!test.is_active());
+        assert_eq!(test.clicks.get(), 1);
+    }
+
+    #[gpui::test]
+    fn pan_does_not_show_active_style(cx: &mut TestAppContext) {
+        let test = TouchPressTest::new(cx);
+        let tuning = GestureTuning::default();
+        let start = point(px(10.), px(10.));
+        let panned = point(px(10.), px(40.));
+
+        test.touch(cx, TouchPhase::Started, start);
+        test.touch(cx, TouchPhase::Moved, panned);
+        test.wait(cx, tuning.press_delay + Duration::from_millis(1));
+        assert!(!test.is_active(), "a pan never shows as pressed");
+        test.touch(cx, TouchPhase::Ended, panned);
+        assert_eq!(test.clicks.get(), 0);
+
+        // A new window: a touch that stops the fling of the first pan is never a tap.
+        let test = TouchPressTest::new(cx);
+        test.touch(cx, TouchPhase::Started, start);
+        test.wait(cx, tuning.press_delay + Duration::from_millis(1));
+        assert!(test.is_active());
+        test.touch(cx, TouchPhase::Moved, panned);
+        assert!(
+            !test.is_active(),
+            "a press that becomes a pan stops showing"
+        );
+        test.touch(cx, TouchPhase::Ended, panned);
+        assert!(!test.is_active());
+        assert_eq!(test.clicks.get(), 0);
+    }
+
+    #[gpui::test]
+    fn cancelled_touch_stops_showing_active_style(cx: &mut TestAppContext) {
+        let test = TouchPressTest::new(cx);
+        let position = point(px(10.), px(10.));
+
+        test.touch(cx, TouchPhase::Started, position);
+        test.wait(
+            cx,
+            GestureTuning::default().press_delay + Duration::from_millis(1),
+        );
+        assert!(test.is_active());
+        test.touch(cx, TouchPhase::Cancelled, position);
+        assert!(!test.is_active());
+        assert_eq!(test.clicks.get(), 0);
     }
 
     struct ContentSizedGrid;

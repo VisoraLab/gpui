@@ -15,7 +15,7 @@ pub use wgpu_atlas::*;
 pub use wgpu_context::*;
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 pub use wgpu_renderer::WgpuHeadlessRenderer;
-pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+pub use wgpu_renderer::{GpuContext, OverlaidSurface, WgpuRenderer, WgpuSurfaceConfig};
 
 /// The pictures that surfaces show on this platform, and what makes them textures.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

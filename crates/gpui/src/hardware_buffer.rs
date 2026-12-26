@@ -37,7 +37,8 @@ impl fmt::Debug for HardwareBuffer {
 /// main memory by [`Window::paint_surface`](crate::Window::paint_surface).
 ///
 /// The buffer is YCbCr, in whatever layout the producer chose, often one only its
-/// GPU knows. The renderer converts it once on the GPU before drawing it.
+/// GPU knows. The renderer converts it once on the GPU before drawing it, unless
+/// Android's compositor can show it itself: see [`Self::data_space`].
 ///
 /// The producer must have finished writing the picture, and must not write to its
 /// memory again before `owner` is dropped.
@@ -58,6 +59,11 @@ pub struct HardwareBufferFrame {
     /// into the position of the picture to show there. Both go from 0 to 1, from the top
     /// left corner. Rotates or flips the picture.
     pub position_matrix: [[f32; 3]; 2],
+    /// How Android's compositor reads the colors of the buffer, for it to show the
+    /// frame itself, on a layer beneath the window, without the GPU converting it.
+    /// `None` when only [`Self::color_matrix`] gives the right colors, as when the
+    /// application changes them: the GPU then always draws the frame.
+    pub data_space: Option<ndk::data_space::DataSpace>,
     /// Keeps the memory from being reused. Dropped, on any thread, once the GPU has
     /// finished with the frame.
     pub owner: Box<dyn Any + Send + Sync>,

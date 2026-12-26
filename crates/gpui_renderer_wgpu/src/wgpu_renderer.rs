@@ -93,6 +93,22 @@ impl From<Bounds<ScaledPixels>> for PodBounds {
     }
 }
 
+/// A surface of the scene that the system's compositor shows itself, on a layer
+/// beneath the window, by its index in [`Scene::surfaces`]. The renderer erases its
+/// place instead of drawing it, so that the layer shows through, under what is drawn
+/// after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlaidSurface(pub usize);
+
+/// How a surface of the scene is drawn.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+enum SurfaceBinding {
+    /// Sampled from its textures.
+    Drawn(wgpu::BindGroup),
+    /// Erased: see [`OverlaidSurface`].
+    Hole(wgpu::BindGroup),
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SurfaceParams {
@@ -139,6 +155,12 @@ struct WgpuPipelines {
         allow(dead_code)
     )]
     surfaces: wgpu::RenderPipeline,
+    /// Erases the place of an [`OverlaidSurface`].
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "freebsd", target_os = "android")),
+        allow(dead_code)
+    )]
+    surface_holes: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
 }
 
@@ -182,6 +204,8 @@ struct WgpuBindGroupLayouts {
     path_tiles: wgpu::BindGroupLayout,
     texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
+    /// The parameters of a surface without its textures, for [`WgpuPipelines::surface_holes`].
+    surface_holes: wgpu::BindGroupLayout,
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -734,12 +758,27 @@ impl WgpuRendererCore {
             ],
         });
 
+        let surface_holes = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("surface_holes_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(std::mem::size_of::<SurfaceParams>() as u64),
+                },
+                count: None,
+            }],
+        });
+
         WgpuBindGroupLayouts {
             globals,
             instances,
             path_tiles,
             texture,
             surfaces,
+            surface_holes,
         }
     }
 
@@ -1036,7 +1075,24 @@ impl WgpuRendererCore {
             &layouts.surfaces,
             None,
             wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target)],
+            &[Some(color_target.clone())],
+            false,
+            &shader_module,
+        );
+
+        // Blending is off so that the transparent output replaces what was drawn beneath it.
+        let surface_holes = create_pipeline(
+            "surface_holes",
+            "vs_surface",
+            "fs_surface_hole",
+            &layouts.globals,
+            &layouts.surface_holes,
+            None,
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(wgpu::ColorTargetState {
+                blend: None,
+                ..color_target
+            })],
             false,
             &shader_module,
         );
@@ -1051,6 +1107,7 @@ impl WgpuRendererCore {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            surface_holes,
             premultiplied_alpha,
         }
     }
@@ -1160,6 +1217,12 @@ impl WgpuRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {
+        self.draw_with_overlay(scene, None)
+    }
+
+    /// Draws `scene` like [`Self::draw`], but erases the place of `overlaid`, which the
+    /// system's compositor shows beneath the window, instead of drawing it.
+    pub fn draw_with_overlay(&mut self, scene: &Scene, overlaid: Option<OverlaidSurface>) -> bool {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
             if matches!(self.state, RendererState::Ready { .. }) {
@@ -1233,9 +1296,14 @@ impl WgpuRenderer {
             format: Some(SurfaceFormats::of(&self.surface_config).view),
             ..Default::default()
         });
-        if let Err(error) =
-            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
-        {
+        if let Err(error) = core.render_frame(
+            scene,
+            overlaid,
+            &frame_view,
+            size,
+            wgpu::Color::TRANSPARENT,
+            None,
+        ) {
             log::error!("{error:#}");
             return false;
         }
@@ -1408,6 +1476,7 @@ impl WgpuRendererCore {
     fn render_frame(
         &mut self,
         scene: &Scene,
+        overlaid: Option<OverlaidSurface>,
         target_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
@@ -1439,7 +1508,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, size, clear_color, queries)
+        self.record_frame(scene, overlaid, target_view, size, clear_color, queries)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1449,6 +1518,11 @@ impl WgpuRendererCore {
     fn record_frame(
         &mut self,
         scene: &Scene,
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "freebsd", target_os = "android")),
+            allow(unused_variables)
+        )]
+        overlaid: Option<OverlaidSurface>,
         frame_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
@@ -1486,7 +1560,7 @@ impl WgpuRendererCore {
         );
         self.prepare_texture_bind_groups(scene);
         #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
-        let surface_bind_groups = self.prepare_surfaces(scene);
+        let surface_bind_groups = self.prepare_surfaces(scene, overlaid);
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1633,8 +1707,17 @@ impl WgpuRendererCore {
                     }
                     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
                     PrimitiveBatch::Surfaces(range) => {
-                        pass.set_pipeline(&self.resources().pipelines.surfaces);
-                        for bind_group in surface_bind_groups[range].iter().flatten() {
+                        let pipelines = &self.resources().pipelines;
+                        for binding in surface_bind_groups[range].iter().flatten() {
+                            let (pipeline, bind_group) = match binding {
+                                SurfaceBinding::Drawn(bind_group) => {
+                                    (&pipelines.surfaces, bind_group)
+                                }
+                                SurfaceBinding::Hole(bind_group) => {
+                                    (&pipelines.surface_holes, bind_group)
+                                }
+                            };
+                            pass.set_pipeline(pipeline);
                             pass.set_bind_group(1, bind_group, &[]);
                             pass.draw(0..4, 0..1);
                         }
@@ -1820,34 +1903,31 @@ impl WgpuRendererCore {
     }
 
     /// Imports the surfaces of `scene` as textures, and forgets those it no longer
-    /// has. Returns what to bind to draw each one, or `None` if it cannot be.
+    /// has. Returns how to draw each one, or `None` if it cannot be. `overlaid` is not
+    /// imported: its place is erased.
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
-    fn prepare_surfaces(&mut self, scene: &Scene) -> Vec<Option<wgpu::BindGroup>> {
+    fn prepare_surfaces(
+        &mut self,
+        scene: &Scene,
+        overlaid: Option<OverlaidSurface>,
+    ) -> Vec<Option<SurfaceBinding>> {
         let resources = self.resources_mut();
         resources.surface_textures.retain(|frame| {
-            scene
-                .surfaces
-                .iter()
-                .any(|surface| Arc::ptr_eq(&surface.frame, frame))
+            scene.surfaces.iter().enumerate().any(|(index, surface)| {
+                Some(OverlaidSurface(index)) != overlaid && Arc::ptr_eq(&surface.frame, frame)
+            })
         });
         scene
             .surfaces
             .iter()
-            .map(|surface| {
+            .enumerate()
+            .map(|(index, surface)| {
                 let frame = &surface.frame;
-                if let Err(error) = resources.surface_textures.import(&resources.device, frame) {
-                    log::error!("cannot draw a surface: {error:#}");
-                    return None;
-                }
-                let [luma, chroma] = resources.surface_textures.views(frame)?;
-                let params = SurfaceParams {
+                let mut params = SurfaceParams {
                     bounds: surface.bounds.into(),
                     content_mask: surface.content_mask.bounds.into(),
                     color_matrix: frame.color_matrix,
-                    chroma_offset: {
-                        let [x, y] = crate::SurfaceTextures::chroma_offset(frame);
-                        [x, y, 0.0, 0.0]
-                    },
+                    chroma_offset: [0.0; 4],
                     position_matrix: frame.position_matrix.map(|[x, y, one]| [x, y, one, 0.0]),
                 };
                 let buffer = resources.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1856,37 +1936,55 @@ impl WgpuRendererCore {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                if Some(OverlaidSurface(index)) == overlaid {
+                    resources
+                        .queue
+                        .write_buffer(&buffer, 0, bytemuck::bytes_of(&params));
+                    return Some(SurfaceBinding::Hole(resources.device.create_bind_group(
+                        &wgpu::BindGroupDescriptor {
+                            label: Some("surface_hole_bind_group"),
+                            layout: &resources.bind_group_layouts.surface_holes,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buffer.as_entire_binding(),
+                            }],
+                        },
+                    )));
+                }
+                if let Err(error) = resources.surface_textures.import(&resources.device, frame) {
+                    log::error!("cannot draw a surface: {error:#}");
+                    return None;
+                }
+                let [luma, chroma] = resources.surface_textures.views(frame)?;
+                let [x, y] = crate::SurfaceTextures::chroma_offset(frame);
+                params.chroma_offset = [x, y, 0.0, 0.0];
                 resources
                     .queue
                     .write_buffer(&buffer, 0, bytemuck::bytes_of(&params));
-                Some(
-                    resources
-                        .device
-                        .create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("surface_bind_group"),
-                            layout: &resources.bind_group_layouts.surfaces,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: buffer.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::TextureView(luma),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 2,
-                                    resource: wgpu::BindingResource::TextureView(chroma),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 3,
-                                    resource: wgpu::BindingResource::Sampler(
-                                        &resources.atlas_sampler,
-                                    ),
-                                },
-                            ],
-                        }),
-                )
+                Some(SurfaceBinding::Drawn(resources.device.create_bind_group(
+                    &wgpu::BindGroupDescriptor {
+                        label: Some("surface_bind_group"),
+                        layout: &resources.bind_group_layouts.surfaces,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(luma),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(chroma),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
+                            },
+                        ],
+                    },
+                )))
             })
             .collect()
     }
@@ -2792,7 +2890,7 @@ impl WgpuHeadlessRenderer {
         };
         let result = self
             .core
-            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
+            .render_frame(scene, None, &view, size, wgpu::Color::BLACK, queries);
         #[cfg(feature = "bench-support")]
         if result.is_err() && recorded_frame {
             if let Some(profiler) = &mut self.gpu_frame_profiler {

@@ -1593,3 +1593,11 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
         dot(surface_locals.blue, y_cb_cr),
         1.0);
 }
+
+// For a surface that the system's compositor shows beneath the window. The pipeline
+// does not blend, so this erases what was drawn beneath the surface, and what is drawn
+// later covers it.
+@fragment
+fn fs_surface_hole(input: SurfaceVarying) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}

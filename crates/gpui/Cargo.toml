@@ -169,7 +169,7 @@ libc.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Hardware buffers, the video frames of `hardware_buffer.rs`.
-ndk = { workspace = true, features = ["api-level-26"] }
+ndk = { workspace = true, features = ["api-level-28"] }
 
 
 [target.'cfg(target_os = "windows")'.dependencies]

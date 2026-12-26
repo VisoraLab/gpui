@@ -3,6 +3,7 @@
 mod dispatcher;
 mod display;
 mod events;
+mod overlay;
 mod platform;
 mod text_input;
 mod vsync;

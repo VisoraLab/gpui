@@ -5,6 +5,7 @@ use super::{
     CallbackSlot,
     display::AndroidDisplay,
     events,
+    overlay::VideoOverlay,
     text_input::{self, KeyboardEdit},
 };
 use android_activity::{
@@ -43,6 +44,8 @@ pub(crate) struct WindowState {
     app: AndroidApp,
     gpu_context: GpuContext,
     renderer: RefCell<WgpuRenderer>,
+    /// Where the compositor shows a video frame of the scene, beneath the window.
+    overlay: RefCell<VideoOverlay>,
     /// The native window while the app is on screen.
     surface: RefCell<Option<NativeWindow>>,
     /// The surface's size in device pixels.
@@ -100,6 +103,7 @@ impl AndroidWindow {
             app: app.clone(),
             gpu_context,
             renderer: RefCell::new(renderer),
+            overlay: RefCell::default(),
             surface: RefCell::new(Some(native_window)),
             size: Cell::new(size),
             scale_factor: Cell::new(scale_factor),
@@ -165,6 +169,7 @@ impl WindowState {
     /// Lets go of the native window, which Android is destroying. Must happen before the event
     /// that announces it returns.
     pub(crate) fn surface_destroyed(&self) {
+        self.overlay.borrow_mut().remove();
         self.renderer.borrow_mut().unconfigure_surface();
         if self.surface.take().is_some() {
             self.visibility
@@ -598,11 +603,23 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn draw(&self, scene: &Scene) -> DrawOutcome {
-        if self.0.renderer.borrow_mut().draw(scene) {
-            DrawOutcome::Presented
-        } else {
-            DrawOutcome::Deferred
+        let mut overlay = self.0.overlay.borrow_mut();
+        let prepared = overlay.prepare(scene, self.0.surface.borrow().as_ref());
+        let overlaid = prepared.as_ref().map(|(overlaid, _)| *overlaid);
+        if !self
+            .0
+            .renderer
+            .borrow_mut()
+            .draw_with_overlay(scene, overlaid)
+        {
+            return DrawOutcome::Deferred;
         }
+        // The window erased the frame's place: the layer shows it there from now on.
+        match prepared {
+            Some((_, placement)) => overlay.show(placement),
+            None => overlay.remove(),
+        }
+        DrawOutcome::Presented
     }
 
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
@@ -618,7 +635,8 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn prepare_surface(&self, frame: &std::sync::Arc<gpui::HardwareBufferFrame>) -> bool {
-        self.0.renderer.borrow_mut().prepare_surface(frame)
+        // The compositor shows the frame itself: the GPU need not import it.
+        VideoOverlay::can_show(frame) || self.0.renderer.borrow_mut().prepare_surface(frame)
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
@@ -634,6 +652,7 @@ impl PlatformWindow for AndroidWindow {
 
 impl Drop for AndroidWindow {
     fn drop(&mut self) {
+        self.0.overlay.borrow_mut().remove();
         self.0.renderer.borrow_mut().destroy();
     }
 }
@@ -654,7 +673,8 @@ fn native_size(native_window: &NativeWindow) -> Size<DevicePixels> {
 fn surface_config(size: Size<DevicePixels>) -> WgpuSurfaceConfig {
     WgpuSurfaceConfig {
         size,
-        transparent: false,
+        // A video's layer shows through where the window erases its frames.
+        transparent: true,
         // Unlike FIFO, presenting never blocks on a swapchain that Android is tearing down.
         preferred_present_mode: Some(gpui_renderer_wgpu::wgpu::PresentMode::Mailbox),
     }

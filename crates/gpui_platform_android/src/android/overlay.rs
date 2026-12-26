@@ -10,7 +10,7 @@
 //! looked up when first needed, so that GPUI still runs where they are missing.
 #![allow(unsafe_code)]
 
-use gpui::{Bounds, HardwareBufferFrame, PaintSurface, Point, ScaledPixels, Scene};
+use gpui::{Bounds, HardwareBufferFrame, Point, ScaledPixels, Scene};
 use gpui_renderer_wgpu::OverlaidSurface;
 use ndk::native_window::{NativeWindow, NativeWindowTransform};
 use std::{
@@ -102,6 +102,7 @@ pub(crate) struct VideoOverlay {
 /// Where and how the layer is to show a frame, once the window has erased its place.
 pub(crate) struct Placement {
     frame: Arc<HardwareBufferFrame>,
+    area: Area,
     geometry: Geometry,
 }
 
@@ -109,8 +110,18 @@ struct Layer {
     control: NonNull<ASurfaceControl>,
     /// The frame given to the compositor, kept until it releases it.
     shown: Option<Arc<HardwareBufferFrame>>,
+    /// Where the window erased the place of the frame, last time it drew.
+    area: Option<Area>,
     /// The geometry last given to the compositor.
     geometry: Option<Geometry>,
+}
+
+/// Where a surface is painted, in pixels of the window's surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    bounds: Bounds<ScaledPixels>,
+    /// The part of `bounds` that is shown.
+    mask: Bounds<ScaledPixels>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,11 +177,16 @@ impl VideoOverlay {
                 .iter()
                 .enumerate()
                 .find_map(|(index, surface)| {
-                    let geometry = geometry(surface)?;
+                    let area = Area {
+                        bounds: surface.bounds,
+                        mask: surface.content_mask.bounds,
+                    };
+                    let geometry = geometry(&surface.frame, area)?;
                     Some((
                         OverlaidSurface(index),
                         Placement {
                             frame: surface.frame.clone(),
+                            area,
                             geometry,
                         },
                     ))
@@ -181,12 +197,41 @@ impl VideoOverlay {
         Some((index, placement))
     }
 
+    /// Shows `frame` in place of the frame on the layer, without the window drawing again, if
+    /// it goes in the same place, the same way. Returns whether it did.
+    pub(crate) fn replace_frame(&mut self, frame: &Arc<HardwareBufferFrame>) -> bool {
+        let Some(Layer {
+            control: _,
+            shown: _,
+            area: Some(area),
+            geometry: Some(current),
+        }) = &self.layer
+        else {
+            return false;
+        };
+        let (area, current) = (*area, *current);
+        let Some(geometry) = geometry(frame, area).filter(|geometry| *geometry == current) else {
+            return false;
+        };
+        self.show(Placement {
+            frame: frame.clone(),
+            area,
+            geometry,
+        });
+        true
+    }
+
     /// Shows `placement`'s frame, whose place the window has erased.
     pub(crate) fn show(&mut self, placement: Placement) {
         let (Some(api), Some(layer)) = (api(), &mut self.layer) else {
             return;
         };
-        let Placement { frame, geometry } = placement;
+        let Placement {
+            frame,
+            area,
+            geometry,
+        } = placement;
+        layer.area = Some(area);
         let control = layer.control.as_ptr();
         let new_frame = !layer
             .shown
@@ -273,6 +318,7 @@ impl Layer {
         Some(Self {
             control,
             shown: None,
+            area: None,
             geometry: None,
         })
     }
@@ -417,13 +463,12 @@ fn wait(fence: &OwnedFd) {
     }
 }
 
-/// How `surface` is to be shown on the layer, if it can be.
-fn geometry(surface: &PaintSurface) -> Option<Geometry> {
-    let frame = &surface.frame;
+/// How `frame`, painted in `area`, is to be shown on the layer, if it can be.
+fn geometry(frame: &HardwareBufferFrame, area: Area) -> Option<Geometry> {
     let data_space = frame.data_space?;
     let transform = transform(frame.position_matrix)?;
-    let bounds = surface.bounds;
-    let visible = bounds.intersect(&surface.content_mask.bounds);
+    let Area { bounds, mask } = area;
+    let visible = bounds.intersect(&mask);
     if visible.size.width.0 < 1.0 || visible.size.height.0 < 1.0 {
         return None;
     }

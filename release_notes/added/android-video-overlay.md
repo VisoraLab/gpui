@@ -4,3 +4,5 @@ layer of Android's compositor, beneath the window, instead of converting it on t
 video on one of the display's overlay planes. The window erases the frame's place, so the
 activity's surface must be translucent (`PixelFormat.TRANSLUCENT`) for the layer to show
 through.
+`Window::present_surface_frame` replaces the frame on that layer without drawing the window
+again, for the next frame of a video when nothing else changes.

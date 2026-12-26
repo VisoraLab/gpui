@@ -1487,6 +1487,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn prepare_surface(&self, _frame: &std::sync::Arc<crate::HardwareBufferFrame>) -> bool {
         false
     }
+    /// See [`crate::Window::present_surface_frame`].
+    #[cfg(target_os = "android")]
+    fn present_surface_frame(&self, _frame: &std::sync::Arc<crate::HardwareBufferFrame>) -> bool {
+        false
+    }
 
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn window_controls(&self) -> WindowControls {

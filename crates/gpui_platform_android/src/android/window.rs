@@ -639,6 +639,10 @@ impl PlatformWindow for AndroidWindow {
         VideoOverlay::can_show(frame) || self.0.renderer.borrow_mut().prepare_surface(frame)
     }
 
+    fn present_surface_frame(&self, frame: &std::sync::Arc<gpui::HardwareBufferFrame>) -> bool {
+        self.0.overlay.borrow_mut().replace_frame(frame)
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
 
     fn insets(&self) -> WindowInsets {

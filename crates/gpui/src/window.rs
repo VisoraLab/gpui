@@ -5984,6 +5984,22 @@ impl Window {
         self.platform_window.prepare_surface(frame)
     }
 
+    /// Shows `frame` at once in place of the frame that the system's compositor shows
+    /// itself, beneath the window, without drawing the window again: the next frame of
+    /// a video, when nothing else changes. Returns whether it did, which it only does
+    /// when the last frame drawn put a surface on that layer, and `frame` goes in the
+    /// same place, the same way. Otherwise, paint `frame` and redraw as usual.
+    ///
+    /// Either way, keep painting `frame` with [`Window::paint_surface`] from then on, as
+    /// the next drawn frame shows what is painted.
+    #[cfg(target_os = "android")]
+    pub fn present_surface_frame(
+        &self,
+        frame: &std::sync::Arc<crate::HardwareBufferFrame>,
+    ) -> bool {
+        self.platform_window.present_surface_frame(frame)
+    }
+
     /// Add a node to the layout tree for the current frame. Takes the `Style` of the element for which
     /// layout is being requested, along with the layout ids of any children. This method is called during
     /// calls to the [`Element::request_layout`] trait method and enables any element to participate in layout.

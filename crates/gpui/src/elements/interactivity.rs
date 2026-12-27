@@ -3857,6 +3857,8 @@ enum ScrollStrategy {
     #[default]
     FirstVisible,
     Top,
+    /// Its top this far below the top of the viewport, above it if negative.
+    Below(PrecisePixels),
 }
 
 /// A handle to the scrollable aspects of an element.
@@ -3950,6 +3952,18 @@ impl ScrollHandle {
         });
     }
 
+    /// Scrolls, on the next prepaint, so that child `ix` starts `distance` below the
+    /// top of the viewport, or above it if negative: the inverse of
+    /// [`Self::logical_scroll_top`]. To keep a child where it is on screen while
+    /// children are added or removed above it.
+    pub fn set_logical_scroll_top(&self, ix: usize, distance: Pixels) {
+        let mut state = self.0.borrow_mut();
+        state.active_item = Some(ScrollActiveItem {
+            index: ix,
+            strategy: ScrollStrategy::Below(distance.into()),
+        });
+    }
+
     /// Scrolls the minimal amount to either ensure that the child is
     /// fully visible or the top element of the view depends on the
     /// scroll strategy
@@ -3980,6 +3994,9 @@ impl ScrollHandle {
                     }
                     ScrollStrategy::Top => {
                         scroll_offset.y = viewport.top() - bounds.top();
+                    }
+                    ScrollStrategy::Below(distance) => {
+                        scroll_offset.y = viewport.top() + distance - bounds.top();
                     }
                 }
 
@@ -4858,6 +4875,25 @@ mod tests {
             assert_eq!(column.handle.offset().y, -distance);
             column.origin = point(px(7.), px(31.));
         }
+    }
+
+    #[gpui::test]
+    fn logical_scroll_top_is_kept_while_rows_come_above(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let column = ScrollColumn {
+            origin: point(px(7.), px(31.)),
+            height: px(100.),
+            ..Default::default()
+        };
+        let handle = &column.handle;
+        handle.set_offset(point(px(0.), px(-270.)));
+        column.draw(cx, &[px(50.); 10]);
+        assert_eq!(handle.logical_scroll_top(), (5, px(-20.)));
+        // Two rows above it: the same row stays at the same place, in the same frame.
+        handle.set_logical_scroll_top(7, px(-20.));
+        column.draw(cx, &[px(50.); 12]);
+        assert_eq!(handle.offset().y, px(-370.));
+        assert_eq!(handle.logical_scroll_top(), (7, px(-20.)));
     }
 
     #[gpui::test]

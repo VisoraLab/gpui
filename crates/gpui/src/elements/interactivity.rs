@@ -3188,8 +3188,12 @@ impl Interactivity {
                         scroll_offset.x = (scroll_offset.x + PrecisePixels::from(delta_x))
                             .clamp(-scroll_max.x, PrecisePixels::ZERO);
                     }
-                    if *scroll_offset != old_scroll_offset {
+                    let moved = *scroll_offset != old_scroll_offset;
+                    if moved {
                         cx.notify(current_view);
+                    }
+                    if !delta_x.is_zero() || !delta_y.is_zero() {
+                        window.report_scroll(moved);
                     }
                 }
             });
@@ -6774,6 +6778,94 @@ mod tests {
         assert!(
             tap_after_fling(cx, true),
             "the pan was taken: nothing flings, and the next touch taps"
+        );
+    }
+
+    /// A list 200px high of twenty clickable 50px rows, scrolled by `handle`.
+    struct FlungList {
+        handle: ScrollHandle,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for FlungList {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("list")
+                .h(px(200.))
+                .w(px(200.))
+                .overflow_y_scroll()
+                .track_scroll(&self.handle)
+                .children((0..20_usize).map(|index| {
+                    let clicks = self.clicks.clone();
+                    div()
+                        .id(("row", index))
+                        .flex_none()
+                        .h(px(50.))
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                }))
+        }
+    }
+
+    /// Flings the list toward its end, from `scrolled` px down, lets a few frames go
+    /// by, then taps a row: whether the tap is seen.
+    fn tap_after_fling_in_list(cx: &mut TestAppContext, scrolled: f32) -> bool {
+        let clicks = Rc::new(Cell::new(0));
+        let handle = ScrollHandle::new();
+        let window = AnyWindowHandle::from(cx.add_window({
+            let (clicks, handle) = (clicks.clone(), handle.clone());
+            move |_, _| FlungList { handle, clicks }
+        }));
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        };
+        let touch = |cx: &mut TestAppContext, id, phase, y: f32| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position: point(px(100.), px(y)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+        };
+        draw(cx);
+        handle.set_offset(point(px(0.), px(-scrolled)));
+        draw(cx);
+        // The finger goes up quickly: the content follows it, toward its end.
+        touch(cx, 1, TouchPhase::Started, 180.);
+        for y in [150., 120., 90., 60.] {
+            cx.executor().advance_clock(Duration::from_millis(8));
+            touch(cx, 1, TouchPhase::Moved, y);
+            draw(cx);
+        }
+        touch(cx, 1, TouchPhase::Ended, 60.);
+        let platform_window = cx.platform().expect_window(window);
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            platform_window.simulate_frame_request(crate::RequestFrameOptions::default());
+        }
+        touch(cx, 2, TouchPhase::Started, 100.);
+        touch(cx, 2, TouchPhase::Ended, 100.);
+        clicks.get() == 1
+    }
+
+    #[gpui::test]
+    fn a_fling_stops_where_the_list_ends(cx: &mut TestAppContext) {
+        assert!(
+            tap_after_fling_in_list(cx, 800.),
+            "the list is at its end: nothing flings, and the next touch taps"
+        );
+        assert!(
+            !tap_after_fling_in_list(cx, 0.),
+            "the list still scrolls: the next touch catches the fling"
         );
     }
 

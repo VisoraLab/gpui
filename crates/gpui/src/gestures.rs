@@ -996,6 +996,16 @@ impl TouchGestureRecognizer {
         self.momentum = None;
     }
 
+    /// Stops the fling in progress, returning the scroll event that closes its stream.
+    pub(crate) fn end_momentum(&mut self) -> Option<RecognizedTouchGesture> {
+        let momentum = self.momentum.take()?;
+        Some(RecognizedTouchGesture::Scroll(scroll_event(
+            momentum.position,
+            Point::default(),
+            TouchPhase::Ended,
+        )))
+    }
+
     pub(crate) fn has_momentum(&self) -> bool {
         self.momentum.is_some()
     }

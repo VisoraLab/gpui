@@ -1151,6 +1151,17 @@ enum InputModality {
     Touch,
 }
 
+/// What the scroll containers under a scroll event did with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollReach {
+    /// None scrolls along its axis.
+    Unhandled,
+    /// Those that do were all at their end already.
+    Blocked,
+    /// One of them scrolled.
+    Moved,
+}
+
 /// How the touch being recognized shows the elements under it as pressed
 /// (`active` styles), since its tap reaches them only once released.
 enum TouchPress {
@@ -1355,6 +1366,8 @@ pub struct Window {
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
+    /// What the scroll containers did with the scroll event being dispatched.
+    scroll_reach: ScrollReach,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -2529,6 +2542,7 @@ impl Window {
                     .gestures()
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
+            scroll_reach: ScrollReach::Unhandled,
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
@@ -3808,6 +3822,16 @@ impl Window {
     /// Obtain whether default has been prevented for the event currently being dispatched.
     pub fn default_prevented(&self) -> bool {
         self.default_prevented
+    }
+
+    /// Tells what a scroll container did with the scroll event being dispatched:
+    /// `moved` if it scrolled, otherwise it was asked to go past its end. A fling that
+    /// moves nothing anymore stops.
+    pub(crate) fn report_scroll(&mut self, moved: bool) {
+        self.scroll_reach = match (self.scroll_reach, moved) {
+            (_, true) | (ScrollReach::Moved, false) => ScrollReach::Moved,
+            (ScrollReach::Unhandled | ScrollReach::Blocked, false) => ScrollReach::Blocked,
+        };
     }
 
     /// Determine whether the given action is available along the dispatch path to the currently
@@ -7072,7 +7096,16 @@ impl Window {
     fn schedule_touch_momentum_tick(&mut self) {
         self.on_next_frame(|window, cx| {
             if let Some(gesture) = window.touch_gestures.tick_momentum() {
+                window.scroll_reach = ScrollReach::Unhandled;
                 window.dispatch_recognized_touch_gesture(gesture, cx);
+                // What it scrolls is at its end: the fling stops there, as on Android,
+                // rather than going on unseen and taking the next touch, which would then
+                // never be a tap.
+                if window.scroll_reach == ScrollReach::Blocked
+                    && let Some(ended) = window.touch_gestures.end_momentum()
+                {
+                    window.dispatch_recognized_touch_gesture(ended, cx);
+                }
             }
             if window.touch_gestures.has_momentum() {
                 window.schedule_touch_momentum_tick();

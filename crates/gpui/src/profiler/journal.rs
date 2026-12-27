@@ -747,6 +747,8 @@ impl ForegroundJournalWriter {
 
 thread_local! {
     static FOREGROUND_RUNNABLES: ForegroundRunnableCounter = ForegroundRunnableCounter::new();
+    // Already `const`: Clippy 1.100 still flags it when compiling for Android.
+    #[allow(clippy::missing_const_for_thread_local)]
     static FOREGROUND_JOURNAL: RefCell<Option<ForegroundJournalWriter>> = const { RefCell::new(None) };
 }
 
@@ -846,6 +848,8 @@ pub(crate) fn test_executor() -> (
 
 #[cfg(test)]
 thread_local! {
+    // Already `const`: Clippy 1.100 still flags it when compiling for Android.
+    #[allow(clippy::missing_const_for_thread_local)]
     static TEST_SUSPENDED_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 

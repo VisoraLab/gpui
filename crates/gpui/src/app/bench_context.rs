@@ -63,6 +63,8 @@ pub fn bench_platform(
     text_system: Arc<dyn PlatformTextSystem>,
 ) -> BenchPlatform {
     thread_local! {
+        // Already `const`: Clippy 1.100 still flags it when compiling for Android.
+        #[allow(clippy::missing_const_for_thread_local)]
         static DISPATCHER: OnceCell<Arc<ThreadedDispatcher>> = const { OnceCell::new() };
     }
     let dispatcher = DISPATCHER.with(|cell| {

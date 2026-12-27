@@ -357,6 +357,8 @@ thread_local! {
     /// Points to the current App's element arena during draw operations.
     /// This allows multiple test Apps to have isolated arenas, preventing
     /// cross-session corruption when the scheduler interleaves their tasks.
+    // Already `const`: Clippy 1.100 still flags it when compiling for Android.
+    #[allow(clippy::missing_const_for_thread_local)]
     static CURRENT_ELEMENT_ARENA: Cell<Option<*const RefCell<Arena>>> = const { Cell::new(None) };
 }
 

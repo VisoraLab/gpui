@@ -110,6 +110,8 @@ struct Layer {
     control: NonNull<ASurfaceControl>,
     /// The frame given to the compositor, kept until it releases it.
     shown: Option<Arc<HardwareBufferFrame>>,
+    /// The frame painted in the last frame the window drew.
+    drawn: Option<Arc<HardwareBufferFrame>>,
     /// Where the window erased the place of the frame, last time it drew.
     area: Option<Area>,
     /// The geometry last given to the compositor.
@@ -203,6 +205,7 @@ impl VideoOverlay {
         let Some(Layer {
             control: _,
             shown: _,
+            drawn: _,
             area: Some(area),
             geometry: Some(current),
         }) = &self.layer
@@ -221,8 +224,26 @@ impl VideoOverlay {
         true
     }
 
+    /// Shows on the layer what the window drew, `placement`, whose place it has erased.
+    pub(crate) fn show_drawn(&mut self, placement: Placement) {
+        let Some(layer) = &mut self.layer else {
+            return;
+        };
+        let frame = newest(&placement.frame, layer.drawn.as_ref(), layer.shown.as_ref()).clone();
+        layer.drawn = Some(placement.frame.clone());
+        let placement = match geometry(&frame, placement.area) {
+            Some(geometry) => Placement {
+                frame,
+                area: placement.area,
+                geometry,
+            },
+            None => placement,
+        };
+        self.show(placement);
+    }
+
     /// Shows `placement`'s frame, whose place the window has erased.
-    pub(crate) fn show(&mut self, placement: Placement) {
+    fn show(&mut self, placement: Placement) {
         let (Some(api), Some(layer)) = (api(), &mut self.layer) else {
             return;
         };
@@ -318,6 +339,7 @@ impl Layer {
         Some(Self {
             control,
             shown: None,
+            drawn: None,
             area: None,
             geometry: None,
         })
@@ -460,6 +482,21 @@ fn wait(fence: &OwnedFd) {
     let ready = unsafe { libc::poll(&mut poll, 1, RELEASE_TIMEOUT.as_millis() as c_int) };
     if ready == 0 {
         log::warn!("the compositor kept a video frame for {RELEASE_TIMEOUT:?}: letting go of it");
+    }
+}
+
+/// The frame for the layer to show once the window drew `painted`. A view that the window
+/// draws again without painting it anew still paints the frame it painted `last_drawn`, while
+/// [`VideoOverlay::replace_frame`] may have put a newer one `on_layer` since: that one stays,
+/// rather than the video going back a few frames then forward again.
+fn newest<'a, T>(
+    painted: &'a Arc<T>,
+    last_drawn: Option<&Arc<T>>,
+    on_layer: Option<&'a Arc<T>>,
+) -> &'a Arc<T> {
+    match (last_drawn, on_layer) {
+        (Some(last_drawn), Some(on_layer)) if Arc::ptr_eq(last_drawn, painted) => on_layer,
+        (Some(_) | None, Some(_) | None) => painted,
     }
 }
 
@@ -618,4 +655,25 @@ unsafe fn function<F: Copy>(symbol: *mut c_void) -> F {
     const { assert!(size_of::<F>() == size_of::<*mut c_void>()) };
     // SAFETY: the caller says `symbol` is a function of type `F`, of the size of a pointer.
     unsafe { std::mem::transmute_copy(&symbol) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_drawn_again_does_not_replace_a_newer_one() {
+        let (drawn, newer, next) = (Arc::new(1), Arc::new(2), Arc::new(3));
+        assert!(Arc::ptr_eq(newest(&drawn, None, None), &drawn));
+        // Painted last time, then replaced on the layer without drawing.
+        assert!(Arc::ptr_eq(
+            newest(&drawn, Some(&drawn), Some(&newer)),
+            &newer
+        ));
+        // Painted anew: it shows, even if not the frame on the layer.
+        assert!(Arc::ptr_eq(
+            newest(&next, Some(&drawn), Some(&newer)),
+            &next
+        ));
+    }
 }

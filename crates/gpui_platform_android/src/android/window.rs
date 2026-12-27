@@ -616,7 +616,7 @@ impl PlatformWindow for AndroidWindow {
         }
         // The window erased the frame's place: the layer shows it there from now on.
         match prepared {
-            Some((_, placement)) => overlay.show(placement),
+            Some((_, placement)) => overlay.show_drawn(placement),
             None => overlay.remove(),
         }
         DrawOutcome::Presented

@@ -5,6 +5,8 @@ use std::{cell::Cell, ffi::c_void, ptr::NonNull};
 thread_local! {
     /// Whether a vsync has passed since the last [`Vsync::take`]. Set by the choreographer's
     /// callback, which runs on the thread that posted it, inside its looper's poll.
+    // Already `const`: Clippy 1.100 still flags it when compiling for Android.
+    #[allow(clippy::missing_const_for_thread_local)]
     static FRAME_DUE: Cell<bool> = const { Cell::new(false) };
 }
 

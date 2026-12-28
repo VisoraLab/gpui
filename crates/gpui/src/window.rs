@@ -92,7 +92,7 @@ mod tab_stop;
 
 pub use a11y::A11ySubtreeBuilder;
 use focus::AnyWindowFocusListener;
-pub(crate) use focus::FocusGeneration;
+pub(crate) use focus::{FocusGeneration, FocusReveal};
 pub use focus::{FocusOutEvent, Focusable};
 use frame_records::{
     CheckoutSlot, DeferredDrawId, ElementStateId, FrameRecordId, FrameRecords,
@@ -1381,6 +1381,7 @@ pub struct Window {
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
     focus_generation: FocusGeneration,
+    pub(crate) focus_reveal: FocusReveal,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
@@ -2554,6 +2555,7 @@ impl Window {
             focus: None,
             focus_enabled: true,
             focus_generation: FocusGeneration::INITIAL,
+            focus_reveal: FocusReveal::Idle,
             pending_input: None,
             pending_modifier: ModifierState::default(),
             pending_input_observers: SingleSubscriberSet::new(),
@@ -4319,6 +4321,8 @@ impl Window {
             tooltip_element = self.prepaint_tooltip(cx);
         }
         self.prepaint_deferred_draws(overlay_deferred_start, cx);
+        // Not drawn this frame: it will not be revealed.
+        self.focus_reveal = FocusReveal::Idle;
 
         self.rendered_frame.records.prepare_native_view_hitboxes();
         self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position);

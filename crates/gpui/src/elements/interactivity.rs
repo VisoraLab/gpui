@@ -1,6 +1,7 @@
 use crate::elements::interactivity::tooltip::{
     ActiveTooltip, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
+use crate::window::FocusReveal;
 use crate::{
     Action, AnyDrag, AnyElement, AnyView, App, BackGestureEvent, Bounds, ClickEvent, DispatchPhase,
     Element, ElementId, Entity, ExternalDragPayload, ExternalDragPayloadSource, FileDropEvent,
@@ -2118,6 +2119,9 @@ impl Interactivity {
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             window.set_focus_handle(focus_handle, cx);
+            if window.focus_reveal == FocusReveal::Pending && focus_handle.is_focused(window) {
+                window.focus_reveal = FocusReveal::Found(bounds);
+            }
 
             if window.a11y.is_active() {
                 if let Some(global_id) = global_id {
@@ -2219,9 +2223,13 @@ impl Interactivity {
                                 } else {
                                     false
                                 };
+                            let revealing = window.focus_reveal == FocusReveal::Pending;
                             let result = window.with_element_opacity(style.opacity, |window| {
                                 f(&style, scroll_offset, hitbox, window, cx)
                             });
+                            if revealing {
+                                self.reveal_focused(bounds, window);
+                            }
                             if pushed_group {
                                 window.prepaint_group_hover.pop();
                             }
@@ -2265,6 +2273,46 @@ impl Interactivity {
         let ancestor_offset = offset - anchor.handle.offset();
         *anchor.last_origin.borrow_mut() =
             origin - window.pixel_snap_point(offset) + window.pixel_snap_point(ancestor_offset);
+    }
+
+    /// Scrolls as little as shows the focused element, if it is among the
+    /// children just prepainted.
+    fn reveal_focused(&self, viewport: Bounds<Pixels>, window: &mut Window) {
+        let (Some(offset), FocusReveal::Found(target)) = (&self.scroll_offset, window.focus_reveal)
+        else {
+            return;
+        };
+        let mut offset = offset.borrow_mut();
+        let before = *offset;
+        let delta = point(
+            reveal_delta(
+                target.left(),
+                target.right(),
+                viewport.left(),
+                viewport.right(),
+            ),
+            reveal_delta(
+                target.top(),
+                target.bottom(),
+                viewport.top(),
+                viewport.bottom(),
+            ),
+        );
+        offset.x = (offset.x + PrecisePixels::from(delta.x))
+            .clamp(-self.scroll_max.x, PrecisePixels::ZERO);
+        offset.y = (offset.y + PrecisePixels::from(delta.y))
+            .clamp(-self.scroll_max.y, PrecisePixels::ZERO);
+        let moved = point(
+            Pixels::from(offset.x - before.x),
+            Pixels::from(offset.y - before.y),
+        );
+        if moved == Point::default() {
+            return;
+        }
+        // For the containers around this one.
+        window.focus_reveal = FocusReveal::Found(Bounds::new(target.origin + moved, target.size));
+        // This frame was laid out with the old offset.
+        window.on_next_frame(|window, _| window.refresh());
     }
 
     fn clamp_scroll_position(
@@ -4065,6 +4113,18 @@ fn press_active_state(
     }
 }
 
+/// How far to move something from `start` to `end` so that it is between
+/// `from` and `to`, or starts there if it is longer.
+fn reveal_delta(start: Pixels, end: Pixels, from: Pixels, to: Pixels) -> Pixels {
+    if start < from || end - start > to - from {
+        from - start
+    } else if end > to {
+        to - end
+    } else {
+        Pixels::ZERO
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4966,6 +5026,69 @@ mod tests {
         assert_eq!(handle.offset().y, px(-65.));
         column.draw(cx, &rows[..3]);
         assert_eq!(handle.offset().y, px(-20.));
+    }
+
+    #[gpui::test]
+    fn tab_scrolls_the_focused_element_into_view(cx: &mut TestAppContext) {
+        struct Rows {
+            outer: ScrollHandle,
+            inner: ScrollHandle,
+        }
+
+        impl Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // Five rows of 40 px in 100 px, inside a list that scrolls too.
+                let rows = (0..5_usize).map(|i| div().id(("row", i)).h(px(40.)).tab_index(0));
+                div()
+                    .id("outer")
+                    .size(px(100.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.outer)
+                    .child(div().h(px(30.)))
+                    .child(
+                        div()
+                            .id("inner")
+                            .h(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.inner)
+                            .children(rows),
+                    )
+                    .child(div().h(px(30.)))
+            }
+        }
+
+        let outer = ScrollHandle::new();
+        let inner = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Rows {
+            outer: outer.clone(),
+            inner: inner.clone(),
+        });
+        let platform = cx.platform_window();
+        let step = |cx: &mut VisualTestContext, forward: bool| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                match forward {
+                    true => window.focus_next(cx),
+                    false => window.focus_prev(cx),
+                }
+                window.draw(cx).clear(cx);
+            });
+            platform.simulate_frame_request(Default::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            (inner.offset().y, outer.offset().y)
+        };
+        // Already in view.
+        assert_eq!(step(cx, true), (px(0.), px(0.)));
+        // In the inner list, but past the bottom of the outer one.
+        assert_eq!(step(cx, true), (px(0.), px(-10.)));
+        // Past both: each scrolls the least that shows it.
+        assert_eq!(step(cx, true), (px(-20.), px(-30.)));
+        assert_eq!(step(cx, true), (px(-60.), px(-30.)));
+        // Back up.
+        assert_eq!(step(cx, false), (px(-60.), px(-30.)));
+        assert_eq!(step(cx, false), (px(-40.), px(-30.)));
+        assert_eq!(step(cx, false), (px(0.), px(-30.)));
     }
 
     #[gpui::test]

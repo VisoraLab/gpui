@@ -1,6 +1,6 @@
 use crate::{
-    Action, App, Entity, FocusHandle, FocusId, Subscription, WeakFocusHandle, Window,
-    window::AnyObserver,
+    Action, App, Bounds, Entity, FocusHandle, FocusId, Pixels, Subscription, WeakFocusHandle,
+    Window, window::AnyObserver,
 };
 use smallvec::SmallVec;
 
@@ -13,6 +13,18 @@ impl FocusGeneration {
     fn advance(&mut self) {
         self.0 = self.0.wrapping_add(1);
     }
+}
+
+/// The focused element to scroll into view during the next prepaint, by each
+/// container that scrolls around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum FocusReveal {
+    #[default]
+    Idle,
+    /// The focused element has not been prepainted yet.
+    Pending,
+    /// Where it is now, after the containers prepainted so far scrolled.
+    Found(Bounds<Pixels>),
 }
 
 pub(super) type AnyWindowFocusListener =
@@ -227,7 +239,8 @@ impl Window {
         }
 
         if let Some(handle) = self.rendered_frame.tab_stops.next(self.focus.as_ref()) {
-            self.focus(&handle, cx)
+            self.focus(&handle, cx);
+            self.reveal_focused();
         }
     }
 
@@ -238,8 +251,17 @@ impl Window {
         }
 
         if let Some(handle) = self.rendered_frame.tab_stops.prev(self.focus.as_ref()) {
-            self.focus(&handle, cx)
+            self.focus(&handle, cx);
+            self.reveal_focused();
         }
+    }
+
+    /// Scrolls the focused element into view in the next frame, as little as
+    /// needed, in every container that scrolls around it. [`Self::focus_next`]
+    /// and [`Self::focus_prev`] do it.
+    pub fn reveal_focused(&mut self) {
+        self.focus_reveal = FocusReveal::Pending;
+        self.refresh();
     }
 
     /// Register a listener to be called when the given focus handle or one of its descendants receives focus.

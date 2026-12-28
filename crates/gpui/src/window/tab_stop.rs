@@ -114,6 +114,19 @@ impl TabStopMap {
     }
 
     pub(super) fn next(&mut self, focused_id: Option<&FocusId>) -> Option<FocusHandle> {
+        self.next_where(focused_id, |_| true)
+    }
+
+    pub(super) fn prev(&mut self, focused_id: Option<&FocusId>) -> Option<FocusHandle> {
+        self.prev_where(focused_id, |_| true)
+    }
+
+    /// The next tab stop that `accept` takes, going round.
+    pub(super) fn next_where(
+        &mut self,
+        focused_id: Option<&FocusId>,
+        accept: impl Fn(&FocusHandle) -> bool,
+    ) -> Option<FocusHandle> {
         self.ensure_sorted();
         let start = focused_id
             .and_then(|id| self.by_id.get(id))
@@ -121,11 +134,21 @@ impl TabStopMap {
         let node = self.nodes[start..]
             .iter()
             .chain(&self.nodes[..start])
-            .find(|node| node.tab_stop)?;
+            .find(|node| {
+                node.tab_stop
+                    && self
+                        .focus_handle_for_order(node)
+                        .is_some_and(|h| accept(&h))
+            })?;
         self.focus_handle_for_order(node)
     }
 
-    pub(super) fn prev(&mut self, focused_id: Option<&FocusId>) -> Option<FocusHandle> {
+    /// The previous tab stop that `accept` takes, going round.
+    pub(super) fn prev_where(
+        &mut self,
+        focused_id: Option<&FocusId>,
+        accept: impl Fn(&FocusHandle) -> bool,
+    ) -> Option<FocusHandle> {
         self.ensure_sorted();
         let end = focused_id
             .and_then(|id| self.by_id.get(id).copied())
@@ -134,7 +157,12 @@ impl TabStopMap {
             .iter()
             .rev()
             .chain(self.nodes[end..].iter().rev())
-            .find(|node| node.tab_stop)?;
+            .find(|node| {
+                node.tab_stop
+                    && self
+                        .focus_handle_for_order(node)
+                        .is_some_and(|h| accept(&h))
+            })?;
         self.focus_handle_for_order(node)
     }
 

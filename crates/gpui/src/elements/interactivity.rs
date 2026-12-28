@@ -5092,6 +5092,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn focus_next_in_goes_round_inside_its_scope(cx: &mut TestAppContext) {
+        struct Dialog {
+            handles: [FocusHandle; 4],
+            scope: FocusHandle,
+            empty: FocusHandle,
+        }
+
+        impl Render for Dialog {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let [before, a, b, after] = self.handles.clone();
+                div()
+                    .child(div().id("before").track_focus(&before))
+                    .child(
+                        div()
+                            .track_focus(&self.scope)
+                            .child(div().id("a").track_focus(&a))
+                            .child(div().id("b").track_focus(&b)),
+                    )
+                    .child(div().id("after").track_focus(&after))
+                    .child(div().track_focus(&self.empty))
+            }
+        }
+
+        let (dialog, cx) = cx.add_window_view(|_, cx| Dialog {
+            handles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            scope: cx.focus_handle(),
+            empty: cx.focus_handle(),
+        });
+        let [before, a, b, _] = dialog.read_with(cx, |dialog, _| dialog.handles.clone());
+        let (scope, empty) =
+            dialog.read_with(cx, |dialog, _| (dialog.scope.clone(), dialog.empty.clone()));
+        let step = |forward: bool, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                match forward {
+                    true => window.focus_next_in(&scope, cx),
+                    false => window.focus_prev_in(&scope, cx),
+                }
+                window.focused(cx)
+            })
+        };
+        cx.update(|window, cx| window.focus(&before, cx));
+        // From outside, into the first one.
+        assert_eq!(step(true, cx), Some(a.clone()));
+        assert_eq!(step(true, cx), Some(b.clone()));
+        // Round, without leaving the scope.
+        assert_eq!(step(true, cx), Some(a));
+        assert_eq!(step(false, cx), Some(b.clone()));
+        // Nothing to reach: the focus stays.
+        cx.update(|window, cx| {
+            window.focus_next_in(&empty, cx);
+            assert_eq!(window.focused(cx), Some(b));
+        });
+    }
+
+    #[gpui::test]
     fn scroll_anchor_aligns_nested_target_without_drift(cx: &mut TestAppContext) {
         struct Nested {
             outer: ScrollHandle,

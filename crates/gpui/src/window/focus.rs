@@ -256,6 +256,44 @@ impl Window {
         }
     }
 
+    /// Move focus to the next tab stop inside `scope`, such as a dialog over
+    /// the rest of the window, going round within it. From outside `scope`,
+    /// focuses the first one after the focused element. Does nothing if
+    /// `scope` has no tab stop.
+    pub fn focus_next_in(&mut self, scope: &FocusHandle, cx: &mut App) {
+        if !self.focus_enabled {
+            return;
+        }
+
+        let frame = &mut self.rendered_frame;
+        let dispatch_tree = &frame.dispatch_tree;
+        let next = frame.tab_stops.next_where(self.focus.as_ref(), |handle| {
+            handle.id != scope.id && dispatch_tree.focus_contains(scope.id, handle.id)
+        });
+        if let Some(handle) = next {
+            self.focus(&handle, cx);
+            self.reveal_focused();
+        }
+    }
+
+    /// Move focus to the previous tab stop inside `scope`, going round within
+    /// it. See [`Self::focus_next_in`].
+    pub fn focus_prev_in(&mut self, scope: &FocusHandle, cx: &mut App) {
+        if !self.focus_enabled {
+            return;
+        }
+
+        let frame = &mut self.rendered_frame;
+        let dispatch_tree = &frame.dispatch_tree;
+        let prev = frame.tab_stops.prev_where(self.focus.as_ref(), |handle| {
+            handle.id != scope.id && dispatch_tree.focus_contains(scope.id, handle.id)
+        });
+        if let Some(handle) = prev {
+            self.focus(&handle, cx);
+            self.reveal_focused();
+        }
+    }
+
     /// Scrolls the focused element into view in the next frame, as little as
     /// needed, in every container that scrolls around it. [`Self::focus_next`]
     /// and [`Self::focus_prev`] do it.

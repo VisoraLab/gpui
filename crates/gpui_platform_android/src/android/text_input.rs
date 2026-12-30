@@ -20,16 +20,35 @@ use std::ops::Range;
 pub(crate) struct KeyboardCopy {
     /// The text input it is a copy of.
     field: Option<FocusId>,
-    /// The text last given to the keyboard, until it reports it back. GameTextInput takes a
-    /// new state later, on Android's main thread: what it reports until then, such as its
-    /// own restart after Enter, comes from its previous copy, maybe of another text input.
-    sent: Option<String>,
+    /// The text and the selection last given to the keyboard, until it reports them back.
+    /// GameTextInput takes a new state later, on Android's main thread: what it reports until
+    /// then, such as its own restart after Enter, or a selection that the text input has
+    /// moved on from, comes from its previous copy, maybe of another text input.
+    sent: Option<Sent>,
+}
+
+/// What the keyboard was given, to know it when it comes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sent {
+    text: String,
+    selection: Range<usize>,
+}
+
+impl Sent {
+    fn of(state: &TextInputState) -> Self {
+        Self {
+            text: state.text.clone(),
+            selection: ordered(state.selection),
+        }
+    }
 }
 
 /// What to do with an edit that the keyboard reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyboardEdit {
     Apply,
+    /// The keyboard has the copy it was given, which the text input already is.
+    Echo,
     /// Made to the copy of the text input that had the focus before: the keyboard is to be
     /// given the focused one.
     OtherField,
@@ -38,19 +57,20 @@ pub(crate) enum KeyboardEdit {
 }
 
 impl KeyboardCopy {
-    /// To be called when the keyboard is given `text`, the text of `field`.
-    pub(crate) fn sent(&mut self, field: Option<FocusId>, text: String) {
+    /// To be called when the keyboard is given `state`, that of `field`.
+    pub(crate) fn sent(&mut self, field: Option<FocusId>, state: &TextInputState) {
         self.field = field;
-        self.sent = Some(text);
+        self.sent = Some(Sent::of(state));
     }
 
-    /// The keyboard reports `text`, while `field` has the focus.
-    pub(crate) fn edit(&mut self, field: Option<FocusId>, text: &str) -> KeyboardEdit {
+    /// The keyboard reports `state`, while `field` has the focus.
+    pub(crate) fn edit(&mut self, field: Option<FocusId>, state: &TextInputState) -> KeyboardEdit {
         if field != self.field {
             return KeyboardEdit::OtherField;
         }
-        match self.sent.take_if(|sent| sent == text) {
-            Some(_) => KeyboardEdit::Apply,
+        let reported = Sent::of(state);
+        match self.sent.take_if(|sent| *sent == reported) {
+            Some(_) => KeyboardEdit::Echo,
             None if self.sent.is_some() => KeyboardEdit::Stale,
             None => KeyboardEdit::Apply,
         }
@@ -219,30 +239,72 @@ fn slice_utf16(text: &str, range: Range<usize>) -> &str {
 mod tests {
     use super::*;
 
+    /// The text, with the caret at its end.
+    fn typed(text: &str) -> TextInputState {
+        let end = utf16_len(text);
+        selected(text, end, end)
+    }
+
+    /// The text, selected from `start` to `end`, where the caret is.
+    fn selected(text: &str, start: usize, end: usize) -> TextInputState {
+        TextInputState {
+            text: text.to_owned(),
+            selection: TextSpan { start, end },
+            compose_region: None,
+        }
+    }
+
     #[test]
     fn edits_of_an_older_copy_are_dropped_until_the_keyboard_has_the_new_one() {
         let (title, season) = (Some(FocusId::default()), None);
         let mut copy = KeyboardCopy::default();
-        copy.sent(title, "house of the dragon".to_owned());
-        assert_eq!(copy.edit(title, "house of the dragon"), KeyboardEdit::Apply);
+        copy.sent(title, &typed("house of the dragon"));
         assert_eq!(
-            copy.edit(title, "house of the dragons"),
+            copy.edit(title, &typed("house of the dragon")),
+            KeyboardEdit::Echo
+        );
+        assert_eq!(
+            copy.edit(title, &typed("house of the dragons")),
             KeyboardEdit::Apply
         );
 
         // Enter moves the focus on before the keyboard has the season.
         assert_eq!(
-            copy.edit(season, "house of the dragons"),
+            copy.edit(season, &typed("house of the dragons")),
             KeyboardEdit::OtherField
         );
-        copy.sent(season, "1".to_owned());
+        copy.sent(season, &typed("1"));
         // The keyboard restarts on its copy of the title, then takes the season.
         assert_eq!(
-            copy.edit(season, "house of the dragons"),
+            copy.edit(season, &typed("house of the dragons")),
             KeyboardEdit::Stale
         );
-        assert_eq!(copy.edit(season, "1"), KeyboardEdit::Apply);
-        assert_eq!(copy.edit(season, "12"), KeyboardEdit::Apply);
+        assert_eq!(copy.edit(season, &typed("1")), KeyboardEdit::Echo);
+        assert_eq!(copy.edit(season, &typed("12")), KeyboardEdit::Apply);
+    }
+
+    #[test]
+    fn a_selection_that_the_text_input_moved_on_from_is_dropped() {
+        let title = Some(FocusId::default());
+        let mut copy = KeyboardCopy::default();
+        // A finger extends the selection: the keyboard is given each step.
+        copy.sent(title, &selected("house of", 0, 5));
+        copy.sent(title, &selected("house of", 0, 8));
+        // The keyboard reports the first step, then has the second.
+        assert_eq!(
+            copy.edit(title, &selected("house of", 0, 5)),
+            KeyboardEdit::Stale
+        );
+        assert_eq!(
+            copy.edit(title, &selected("house of", 8, 0)),
+            KeyboardEdit::Echo,
+            "the same selection, from its other end"
+        );
+        // A slide on the space bar moves the caret.
+        assert_eq!(
+            copy.edit(title, &selected("house of", 3, 3)),
+            KeyboardEdit::Apply
+        );
     }
 
     #[test]

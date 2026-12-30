@@ -275,18 +275,39 @@ impl WindowState {
     }
 
     /// Gives GPUI the back key, and the keys of a keyboard that GPUI's text inputs handle:
-    /// Enter and the deletions, which some soft keyboards send as keys. Every other key, such
-    /// as the volume, is left to Android.
+    /// Enter, the deletions and the arrows, which some soft keyboards send as keys (the
+    /// caret moved by a slide on the space bar), and the letters of shortcuts, with Ctrl.
+    /// Every other key, such as the volume, is left to Android, and the letters typed to the
+    /// soft keyboard's text input.
     fn handle_key(&self, key: &KeyEvent<'_>) -> InputStatus {
+        let meta = key.meta_state();
         let name = match key.key_code() {
             Keycode::Back => BACK_KEY,
             Keycode::Enter | Keycode::NumpadEnter => "enter",
             Keycode::Del => "backspace",
             Keycode::ForwardDel => "delete",
+            Keycode::DpadLeft => "left",
+            Keycode::DpadRight => "right",
+            Keycode::DpadUp => "up",
+            Keycode::DpadDown => "down",
+            Keycode::MoveHome => "home",
+            Keycode::MoveEnd => "end",
+            Keycode::A if meta.ctrl_on() => "a",
+            Keycode::C if meta.ctrl_on() => "c",
+            Keycode::V if meta.ctrl_on() => "v",
+            Keycode::X if meta.ctrl_on() => "x",
+            Keycode::Y if meta.ctrl_on() => "y",
+            Keycode::Z if meta.ctrl_on() => "z",
             _ => return InputStatus::Unhandled,
         };
         let keystroke = Keystroke {
-            modifiers: Modifiers::default(),
+            modifiers: Modifiers {
+                control: meta.ctrl_on(),
+                alt: meta.alt_on(),
+                shift: meta.shift_on(),
+                platform: meta.meta_on(),
+                function: false,
+            },
             key: name.to_owned(),
             key_char: None,
         };
@@ -349,8 +370,9 @@ impl WindowState {
             .input_handler
             .with(|handler| handler.focus_id())
             .flatten();
-        match self.keyboard_copy.borrow_mut().edit(field, &state.text) {
+        match self.keyboard_copy.borrow_mut().edit(field, state) {
             KeyboardEdit::Apply => {}
+            KeyboardEdit::Echo => return,
             KeyboardEdit::OtherField => {
                 self.keyboard_outdated.set(true);
                 return;
@@ -374,9 +396,7 @@ impl WindowState {
         else {
             return;
         };
-        self.keyboard_copy
-            .borrow_mut()
-            .sent(field, state.text.clone());
+        self.keyboard_copy.borrow_mut().sent(field, &state);
         self.app.set_text_input_state(state);
     }
 

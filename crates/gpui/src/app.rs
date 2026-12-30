@@ -60,9 +60,9 @@ use crate::{
     LayoutId, Menu, MenuItem, MissingGlyph, PathPromptOptions, Pixels, Platform, PlatformDisplay,
     PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PowerMode, Priority, PromptButton,
     PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle, Reservation,
-    SharedString, Subscription, SvgRenderer, SystemNotification, SystemNotificationResponse, Task,
-    TextRenderingMode, TextSystem, ThermalState, WeakFocusHandle, Window, WindowAppearance,
-    WindowButtonLayout, WindowHandle, WindowId, WindowingRequest,
+    SharedString, StateTransitions, Subscription, SvgRenderer, SystemNotification,
+    SystemNotificationResponse, Task, TextRenderingMode, TextSystem, ThermalState, WeakFocusHandle,
+    Window, WindowAppearance, WindowButtonLayout, WindowHandle, WindowId, WindowingRequest,
     action::ActionRegistry,
     arena::{Arena, ArenaBox},
     colors::{Colors, GlobalColors},
@@ -1093,6 +1093,7 @@ pub struct App {
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     reduce_motion: bool,
+    state_transitions: StateTransitions,
     /// Origin of the shared clock that phase-locks synced repeating animations.
     pub(crate) synced_animation_epoch: Instant,
     power_mode: PowerMode,
@@ -1215,6 +1216,7 @@ impl App {
                 quitting: false,
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
+                state_transitions: StateTransitions::INSTANT,
                 synced_animation_epoch,
                 power_mode,
                 accessibility_force_disabled: false,
@@ -1563,6 +1565,25 @@ impl App {
     pub fn set_reduce_motion(&mut self, reduce_motion: bool) {
         if self.reduce_motion != reduce_motion {
             self.reduce_motion = reduce_motion;
+            self.refresh_windows();
+        }
+    }
+
+    /// How long the styles that follow the pointer take to change: none while
+    /// [`Self::reduce_motion`].
+    pub fn state_transitions(&self) -> StateTransitions {
+        if self.reduce_motion {
+            StateTransitions::INSTANT
+        } else {
+            self.state_transitions
+        }
+    }
+
+    /// Sets how long the styles that follow the pointer take to change, in every
+    /// window: `hover`, `group_hover`, `active` and `group_active`.
+    pub fn set_state_transitions(&mut self, transitions: StateTransitions) {
+        if self.state_transitions != transitions {
+            self.state_transitions = transitions;
             self.refresh_windows();
         }
     }

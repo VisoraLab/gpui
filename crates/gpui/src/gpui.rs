@@ -187,10 +187,10 @@ pub use elements::{
     InteractiveElementState, InteractiveText, Interactivity, ItemSize, LOADING_DELAY, List,
     ListAlignment, ListHorizontalSizingBehavior, ListMeasuringBehavior, ListOffset,
     ListPrepaintState, ListScrollEvent, ListSizingBehavior, ListState, ScrollAnchor, ScrollHandle,
-    ScrollStrategy, SpringAnimationElement, Stateful, StatefulInteractiveElement, StyledImage,
-    StyledText, Surface, SurfaceSource, Svg, Text, TextLayout, UniformList, UniformListDecoration,
-    UniformListFrameState, UniformListScrollHandle, UniformListScrollState, anchored, canvas,
-    container_query, deferred, div, image_cache, img, list, svg, uniform_list,
+    ScrollStrategy, SpringAnimationElement, StateTransitions, Stateful, StatefulInteractiveElement,
+    StyledImage, StyledText, Surface, SurfaceSource, Svg, Text, TextLayout, UniformList,
+    UniformListDecoration, UniformListFrameState, UniformListScrollHandle, UniformListScrollState,
+    anchored, canvas, container_query, deferred, div, image_cache, img, list, svg, uniform_list,
 };
 pub use executor::{
     BackgroundExecutor, DedicatedBuilder, DedicatedExecutor, FallibleTask, ForegroundExecutor,

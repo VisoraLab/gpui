@@ -27,7 +27,11 @@ use std::{
     time::Duration,
 };
 
+mod fade;
 pub(super) mod tooltip;
+
+pub use fade::StateTransitions;
+use fade::{FadeFrame, State, StateFades};
 
 const DRAG_THRESHOLD: f64 = 2.;
 
@@ -2167,6 +2171,11 @@ impl Interactivity {
                             .hover_state
                             .get_or_insert_with(Default::default);
                     }
+                    if self.follows_pointer() {
+                        element_state
+                            .state_fades
+                            .get_or_insert_with(Default::default);
+                    }
                     if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                         if self.tooltip_builder.is_some() {
                             self.tooltip_id = set_tooltip_on_window(active_tooltip, window);
@@ -3248,6 +3257,14 @@ impl Interactivity {
         }
     }
 
+    /// Whether a style of this element follows the pointer.
+    fn follows_pointer(&self) -> bool {
+        self.hover_style.is_some()
+            || self.group_hover_style.is_some()
+            || self.active_style.is_some()
+            || self.group_active_style.is_some()
+    }
+
     /// Compute the visual style for this element, based on the current bounds and the element's state.
     pub fn compute_style(
         &self,
@@ -3271,6 +3288,13 @@ impl Interactivity {
     ) -> Style {
         let mut style = Style::default();
         style.refine(&self.base_style);
+        let fades = FadeFrame {
+            fades: element_state.and_then(|state| state.state_fades.as_ref()),
+            advance: hitbox.is_some(),
+            now: cx.background_executor().now(),
+            transitions: cx.state_transitions(),
+            moving: Cell::new(false),
+        };
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             if let Some(in_focus_style) = self.in_focus_style.as_ref()
@@ -3310,9 +3334,13 @@ impl Interactivity {
                     false
                 };
 
-                if is_group_hovered {
-                    style.refine(&group_hover.style);
-                }
+                fades.refine(
+                    &mut style,
+                    &group_hover.style,
+                    is_group_hovered,
+                    State::Hover,
+                    |fades| &mut fades.group_hover,
+                );
             }
 
             if let Some(hover_style) = self.hover_style.as_ref() {
@@ -3329,9 +3357,9 @@ impl Interactivity {
                     false
                 };
 
-                if is_hovered {
-                    style.refine(hover_style);
-                }
+                fades.refine(&mut style, hover_style, is_hovered, State::Hover, |fades| {
+                    &mut fades.hover
+                });
             }
         }
 
@@ -3364,21 +3392,32 @@ impl Interactivity {
             style.mouse_cursor = cursor_style;
         }
 
-        if let Some(clicked_state) = element_state.and_then(|state| state.clicked_state.as_ref()) {
-            let clicked_state = clicked_state.borrow();
-            if clicked_state.group
-                && let Some(group) = self.group_active_style.as_ref()
-            {
-                style.refine(&group.style)
-            }
-
-            if let Some(active_style) = self.active_style.as_ref()
-                && clicked_state.element
-            {
-                style.refine(active_style)
-            }
+        let clicked_state = element_state
+            .and_then(|state| state.clicked_state.as_ref())
+            .map(|state| *state.borrow())
+            .unwrap_or_default();
+        if let Some(group) = self.group_active_style.as_ref() {
+            fades.refine(
+                &mut style,
+                &group.style,
+                clicked_state.group,
+                State::Press,
+                |fades| &mut fades.group_active,
+            );
+        }
+        if let Some(active_style) = self.active_style.as_ref() {
+            fades.refine(
+                &mut style,
+                active_style,
+                clicked_state.element,
+                State::Press,
+                |fades| &mut fades.active,
+            );
         }
 
+        if fades.moving.get() && fades.advance {
+            window.request_animation_frame();
+        }
         style
     }
 
@@ -3476,6 +3515,8 @@ pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
+    /// The fades of the styles that follow the pointer, see [`StateTransitions`].
+    state_fades: Option<RefCell<StateFades>>,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
     /// Set to the window's [`focus_generation`](crate::Window::focus_generation)
@@ -7137,5 +7178,204 @@ mod tests {
         assert_eq!(bounds("cell-0").origin.x, px(0.));
         assert_eq!(bounds("cell-1").origin.x, px(100.));
         assert_eq!(bounds("cell-2").origin.x, px(300.));
+    }
+
+    /// Fast to show a hover, and to show a press, slow to forget it.
+    const TRANSITIONS: StateTransitions = StateTransitions {
+        hover: Duration::from_millis(100),
+        press: Duration::ZERO,
+        release: Duration::from_millis(200),
+    };
+
+    /// A black 50px button, white while it is hovered or pressed, as it asks.
+    struct FadingButton {
+        hover: bool,
+        press: bool,
+    }
+
+    impl Render for FadingButton {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("button")
+                    .size(px(50.))
+                    .bg(crate::black())
+                    .when(self.hover, |button| {
+                        button.hover(|style| style.bg(crate::white()))
+                    })
+                    .when(self.press, |button| {
+                        button.active(|style| style.bg(crate::white()))
+                    }),
+            )
+        }
+    }
+
+    struct FadeTest {
+        window: AnyWindowHandle,
+    }
+
+    impl FadeTest {
+        const INSIDE: Point<Pixels> = point(px(10.), px(10.));
+        const OUTSIDE: Point<Pixels> = point(px(100.), px(100.));
+
+        fn new(cx: &mut TestAppContext, button: FadingButton) -> Self {
+            let window = AnyWindowHandle::from(cx.add_window(move |_, _| button));
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            Self { window }
+        }
+
+        /// Dispatches `event`, then draws the window.
+        fn dispatch(&self, cx: &mut TestAppContext, event: crate::PlatformInput) {
+            cx.update_window(self.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+
+        fn move_to(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
+            cx.update_window(self.window, |_, window, cx| {
+                window.dispatch_mouse_move(position, cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+
+        fn press(&self, cx: &mut TestAppContext) {
+            self.dispatch(
+                cx,
+                MouseDownEvent {
+                    position: Self::INSIDE,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+            );
+        }
+
+        fn release(&self, cx: &mut TestAppContext) {
+            self.dispatch(
+                cx,
+                MouseUpEvent {
+                    position: Self::INSIDE,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+            );
+        }
+
+        /// Lets `duration` pass, then draws the window.
+        fn wait(&self, cx: &mut TestAppContext, duration: Duration) {
+            cx.executor().advance_clock(duration);
+            cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+
+        /// How white the button was painted: 0 when black, 1 when white.
+        fn whiteness(&self, cx: &mut TestAppContext) -> f32 {
+            cx.update_window(self.window, |_, window, _| {
+                let quads = &window.flatten_painted_scene().quads;
+                assert_eq!(quads.len(), 1, "only the button paints");
+                let color = quads[0].background.as_solid().unwrap();
+                crate::Rgba::from(color).r
+            })
+            .unwrap()
+        }
+
+        /// Whether the last frame asked for another one.
+        fn asks_next_frame(&self, cx: &mut TestAppContext) -> bool {
+            cx.update_window(self.window, |_, window, cx| {
+                window.simulate_next_frame(cx) > 0
+            })
+            .unwrap()
+        }
+    }
+
+    #[gpui::test]
+    fn hover_styles_fade_back_from_where_they_are(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_state_transitions(TRANSITIONS));
+        let test = FadeTest::new(
+            cx,
+            FadingButton {
+                hover: true,
+                press: false,
+            },
+        );
+        test.move_to(cx, FadeTest::INSIDE);
+        assert_eq!(test.whiteness(cx), 0.0, "starts from the base style");
+        assert!(test.asks_next_frame(cx));
+
+        test.wait(cx, Duration::from_millis(50));
+        let halfway = test.whiteness(cx);
+        assert!(halfway > 0.0 && halfway < 1.0, "on its way: {halfway}");
+
+        test.move_to(cx, FadeTest::OUTSIDE);
+        assert!(
+            (test.whiteness(cx) - halfway).abs() < 1e-3,
+            "turns back without a jump"
+        );
+        test.wait(cx, TRANSITIONS.hover);
+        assert_eq!(test.whiteness(cx), 0.0);
+        test.asks_next_frame(cx);
+        test.wait(cx, Duration::ZERO);
+        assert!(!test.asks_next_frame(cx), "asks no frames once at rest");
+    }
+
+    #[gpui::test]
+    fn press_styles_show_at_once_and_fade_once_released(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_state_transitions(TRANSITIONS));
+        let test = FadeTest::new(
+            cx,
+            FadingButton {
+                hover: false,
+                press: true,
+            },
+        );
+        test.move_to(cx, FadeTest::INSIDE);
+        test.press(cx);
+        assert_eq!(test.whiteness(cx), 1.0, "a press shows at once");
+
+        test.release(cx);
+        test.wait(cx, TRANSITIONS.release / 2);
+        let fading = test.whiteness(cx);
+        assert!(fading > 0.0 && fading < 1.0, "a release fades: {fading}");
+
+        test.wait(cx, TRANSITIONS.release / 2);
+        assert_eq!(test.whiteness(cx), 0.0);
+        test.asks_next_frame(cx);
+        test.wait(cx, Duration::ZERO);
+        assert!(!test.asks_next_frame(cx));
+    }
+
+    #[gpui::test]
+    fn state_styles_change_at_once_without_transitions_or_with_reduced_motion(
+        cx: &mut TestAppContext,
+    ) {
+        for reduce_motion in [false, true] {
+            cx.update(|cx| {
+                cx.set_reduce_motion(reduce_motion);
+                cx.set_state_transitions(match reduce_motion {
+                    true => TRANSITIONS,
+                    false => StateTransitions::INSTANT,
+                });
+            });
+            let test = FadeTest::new(
+                cx,
+                FadingButton {
+                    hover: true,
+                    press: false,
+                },
+            );
+            test.move_to(cx, FadeTest::INSIDE);
+            assert_eq!(test.whiteness(cx), 1.0, "reduce_motion: {reduce_motion}");
+            test.asks_next_frame(cx);
+            test.wait(cx, Duration::ZERO);
+            assert!(!test.asks_next_frame(cx));
+        }
     }
 }

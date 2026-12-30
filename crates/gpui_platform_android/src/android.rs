@@ -13,23 +13,22 @@ use android_activity::AndroidApp;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::OnceLock,
+    sync::{Mutex, PoisonError},
 };
 
 pub use platform::AndroidPlatform;
 pub use window::BACK_KEY;
 
-/// The activity that `android_main` received, set once by [`init`].
-static APP: OnceLock<AndroidApp> = OnceLock::new();
+/// The activity that `android_main` received last, set by [`init`].
+static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 
 /// Gives GPUI the activity that `android_main` received. Call it before creating the application.
 ///
-/// Android may call `android_main` again in the same process for a new activity. GPUI cannot
-/// run twice in one process, so the application should exit the process when GPUI returns.
+/// Android may call `android_main` again in the same process for a new activity, once the
+/// application of the previous one has returned: each call replaces the activity, and a new
+/// application runs on it.
 pub fn init(app: AndroidApp) {
-    if APP.set(app).is_err() {
-        log::warn!("the Android activity was already given to GPUI");
-    }
+    *APP.lock().unwrap_or_else(PoisonError::into_inner) = Some(app);
 }
 
 /// Returns the native platform implementation for Android.
@@ -39,9 +38,11 @@ pub fn init(app: AndroidApp) {
 /// Panics if [`init`] was not called first.
 pub fn current_platform(_headless: bool) -> Rc<dyn gpui::Platform> {
     let app = APP
-        .get()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
         .expect("call gpui_platform_android::init with the activity of android_main first");
-    Rc::new(AndroidPlatform::new(app.clone()))
+    Rc::new(AndroidPlatform::new(app))
 }
 
 /// A callback that application code registers, which may replace or remove itself while it runs.

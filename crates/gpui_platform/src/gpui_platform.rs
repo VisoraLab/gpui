@@ -40,8 +40,8 @@ pub fn linux(allowed_modes: gpui::WindowingModes) -> gpui::Application {
 
 /// Returns the application of the Android activity that `android_main` received.
 ///
-/// Android may call `android_main` again in the same process, which GPUI cannot run twice:
-/// exit the process once the application returns.
+/// Android may call `android_main` again in the same process for a new activity: call this
+/// again there, once the previous application has returned.
 #[cfg(target_os = "android")]
 pub fn android(app: android_activity::AndroidApp) -> gpui::Application {
     gpui_platform_android::init(app);

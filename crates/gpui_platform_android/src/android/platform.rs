@@ -104,6 +104,10 @@ impl PlatformState {
             for notice in notices.drain(..) {
                 self.handle(notice, &mut launch);
             }
+            // A destroyed activity has no input left to read.
+            if self.quit_requested.get() {
+                break;
+            }
             self.handle_input();
             if self.vsync.take()
                 && let Some(window) = self.window()
@@ -235,7 +239,7 @@ impl Platform for AndroidPlatform {
     }
 
     fn quit(&self) {
-        // The loop ends, and with it `android_main`: the application exits the process.
+        // The loop ends, and with it `run`: `android_main` can return.
         self.0.quit_requested.set(true);
         self.0.app.create_waker().wake();
     }

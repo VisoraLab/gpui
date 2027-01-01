@@ -2864,6 +2864,14 @@ impl Window {
         }
     }
 
+    /// Sets the width of the content divided by its height that the window keeps while the
+    /// user resizes it with Shift held. `None`, the default, leaves the size free.
+    ///
+    /// Only has an effect on Windows.
+    pub fn set_resize_aspect_ratio(&self, ratio: Option<f32>) {
+        self.platform_window.set_resize_aspect_ratio(ratio);
+    }
+
     /// Sets the window's input region, the area that receives pointer
     /// and touch input. Events outside it pass through to whatever is below the window.
     /// Supported on Wayland and X11 with the SHAPE input extension.

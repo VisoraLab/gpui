@@ -27,6 +27,7 @@ use crate::messages::{
     WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_EXTERNAL_DRAG, WM_GPUI_START_WINDOW_DRAG,
 };
 use crate::util::{HiLoWord, logical_point};
+use crate::window::aspect::keep_ratio;
 use crate::window::{
     CaptionButton, CaptionButtonPress, WindowsWindowInner, WindowsWindowState,
     is_window_presentable, start_file_drag,
@@ -71,6 +72,7 @@ impl WindowsWindowInner {
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle),
             WM_SIZE => self.handle_size_msg(wparam),
+            WM_SIZING => self.handle_sizing_msg(wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
@@ -180,6 +182,28 @@ impl WindowsWindowInner {
                 + boarder_offset.height_offset.get();
         }
         Some(0)
+    }
+
+    /// Corrects the size that the user gives to the window, before it takes it.
+    fn handle_sizing_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        let ratio = self.state.resize_aspect_ratio.get()?;
+        if !current_modifiers().shift {
+            return None;
+        }
+        let min = self.state.min_size.unwrap_or_default();
+        let min = min.to_device_pixels(self.state.scale_factor.get());
+        let borders = &self.state.border_offset;
+        let borders = size(
+            DevicePixels(borders.width_offset.get()),
+            DevicePixels(borders.height_offset.get()),
+        );
+        let rect = lparam.0 as *mut RECT;
+        if rect.is_null() {
+            return None;
+        }
+        // SAFETY: `WM_SIZING` gives a RECT that can be read and written while it is handled.
+        unsafe { *rect = keep_ratio(*rect, wparam.0 as u32, ratio, borders, min) };
+        Some(1)
     }
 
     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {

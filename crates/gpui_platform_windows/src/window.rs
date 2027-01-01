@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod aspect;
 mod direct_manipulation;
 mod events;
 mod registry;
@@ -155,6 +156,8 @@ struct WindowsWindowState {
     frame: Cell<Bounds<DevicePixels>>,
     client_size: Cell<Size<DevicePixels>>,
     min_size: Option<Size<Pixels>>,
+    /// Of the client area, kept while the user resizes the window with Shift held.
+    resize_aspect_ratio: Cell<Option<f32>>,
     restore: Cell<Option<Restore>>,
     border_offset: WindowBorderOffset,
     window_theme: RefCell<Option<Owned<HTHEME>>>,
@@ -266,6 +269,7 @@ impl WindowsWindowState {
             scale_factor: Cell::new(scale_factor),
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
+            resize_aspect_ratio: Cell::new(None),
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
             frame_requested: Arc::new(AtomicBool::new(false)),
@@ -1588,6 +1592,11 @@ impl PlatformWindow for WindowsWindow {
             ResizeEdge::Left => HTLEFT,
             ResizeEdge::TopLeft => HTTOPLEFT,
         });
+    }
+
+    fn set_resize_aspect_ratio(&self, ratio: Option<f32>) {
+        let ratio = ratio.filter(|ratio| ratio.is_finite() && *ratio > 0.0);
+        self.state.resize_aspect_ratio.set(ratio);
     }
 
     fn can_start_external_drag(&self) -> bool {

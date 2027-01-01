@@ -1503,6 +1503,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn start_window_move(&self) {}
     fn start_window_resize(&self, _edge: ResizeEdge) {}
+    /// See [`crate::Window::set_resize_aspect_ratio`]. Only Windows lets the application
+    /// correct the size during a resize that the user makes.
+    fn set_resize_aspect_ratio(&self, _ratio: Option<f32>) {}
     fn can_start_external_drag(&self) -> bool {
         false
     }

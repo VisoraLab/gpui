@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use gpui::{FrameRequestSource, PlatformFrameSignal};
+use gpui::{AnyWindowHandle, FrameRequestSource, PlatformFrameSignal};
 use gpui_util::ResultExt;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
@@ -77,6 +77,14 @@ impl WindowRegistry {
             .iter()
             .find(|(handle, _)| *handle == hwnd)
             .and_then(|(_, window)| window.upgrade())
+    }
+
+    pub(super) fn get_by_handle(&self, handle: AnyWindowHandle) -> Option<Rc<WindowsWindowInner>> {
+        self.windows
+            .borrow()
+            .iter()
+            .filter_map(|(_, window)| window.upgrade())
+            .find(|window| window.handle == handle)
     }
 
     /// Keep owned windows and minimized windows in native Z order. Unlike

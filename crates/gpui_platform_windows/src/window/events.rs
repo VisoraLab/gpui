@@ -28,6 +28,7 @@ use crate::messages::{
 };
 use crate::util::{HiLoWord, logical_point};
 use crate::window::aspect::keep_ratio;
+use crate::window::popup::PopupInput;
 use crate::window::{
     CaptionButton, CaptionButtonPress, WindowsWindowInner, WindowsWindowState,
     is_window_presentable, start_file_drag,
@@ -67,8 +68,11 @@ impl WindowsWindowInner {
             // whichever window was active before the click. If that handler consumes the
             // press, `DefWindowProc` never sees it, so the window is never activated at all.
             // So, let's eagerly activate the window.
-            WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
-            WM_ACTIVATE => self.handle_activate_msg(wparam),
+            WM_MOUSEACTIVATE => Some(match self.popup_input {
+                Some(PopupInput::Passive) => MA_NOACTIVATE as isize,
+                Some(PopupInput::Grabbing) | None => MA_ACTIVATE as isize,
+            }),
+            WM_ACTIVATE => self.handle_activate_msg(wparam, lparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle),
             WM_SIZE => self.handle_size_msg(wparam),
@@ -916,8 +920,11 @@ impl WindowsWindowInner {
         }
     }
 
-    fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
+    fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let activated = wparam.loword() > 0;
+        if !activated && self.resources.registry.get(HWND(lparam.0 as _)).is_none() {
+            self.dismiss_grabbing_popups();
+        }
 
         let this = self.clone();
 
@@ -960,6 +967,24 @@ impl WindowsWindowInner {
             .detach();
 
         None
+    }
+
+    /// Closes this popup and those it is nested in, the innermost first. Called once another
+    /// application is activated.
+    fn dismiss_grabbing_popups(self: &Rc<Self>) {
+        let mut next = Some(self.clone());
+        while let Some(window) = next
+            && window.popup_input == Some(PopupInput::Grabbing)
+        {
+            // SAFETY: The messages carry no pointers, and the HWND is registered on this thread.
+            // Posted, as GPUI may be updating the window that is deactivated.
+            unsafe {
+                PostMessageW(Some(window.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).log_err();
+                next = GetWindow(window.hwnd, GW_OWNER)
+                    .ok()
+                    .and_then(|owner| self.resources.registry.get(owner));
+            }
+        }
     }
 
     fn handle_wm_getobject(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {

@@ -1453,8 +1453,9 @@ cbuffer SurfaceParams: register(b2) {
     float2 surface_chroma_limit;
 };
 
-Texture2DArray<float4> t_surface_luma: register(t2);
-Texture2DArray<float4> t_surface_chroma: register(t3);
+// After the slots of the paths, which stay bound for the whole scene.
+Texture2DArray<float4> t_surface_luma: register(t4);
+Texture2DArray<float4> t_surface_chroma: register(t5);
 
 struct SurfaceFragmentInput {
     float4 position: SV_Position;

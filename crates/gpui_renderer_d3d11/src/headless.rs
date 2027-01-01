@@ -595,6 +595,57 @@ mod tests {
         Ok(())
     }
 
+    /// Paths read buffers that are bound once per scene, which a surface must leave bound.
+    #[test]
+    fn a_path_shows_over_a_surface() -> Result<()> {
+        use gpui::{
+            Bounds, ContentMask, D3d11FrameFormat, PaintSurface, PaintedPath, PathBuilder, Point,
+            ScaledPixels, point, px, size,
+        };
+
+        const UPRIGHT: [[f32; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
+        let Some(frame) = shared_frame(D3d11FrameFormat::Nv12, UPRIGHT, Default::default())? else {
+            return Ok(());
+        };
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: size(ScaledPixels::from(64.0), ScaledPixels::from(64.0)),
+        };
+        let mut path = PathBuilder::fill();
+        path.move_to(point(px(16.0), px(16.0)));
+        path.line_to(point(px(48.0), px(16.0)));
+        path.line_to(point(px(48.0), px(48.0)));
+        path.line_to(point(px(16.0), px(48.0)));
+        path.close();
+
+        let mut scene = Scene::default();
+        scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            frame: std::sync::Arc::new(frame),
+        });
+        scene.insert_primitive(PaintedPath::new(
+            path.build()?,
+            1.0,
+            ContentMask {
+                bounds: Bounds {
+                    origin: Point::default(),
+                    size: size(px(64.0), px(64.0)),
+                },
+            },
+            gpui::white().into(),
+        ));
+        scene.finish();
+
+        let mut renderer = D3D11HeadlessRenderer::new()?;
+        let image = renderer.render_scene_to_image(&scene, device_size(64, 64))?;
+        let middle = &image.as_bytes()[(32 * 64 + 32) * 4..][..3];
+        assert_eq!(middle, [255, 255, 255]);
+        Ok(())
+    }
+
     #[test]
     fn headless_renderer_reuses_target_for_same_size() -> Result<()> {
         let mut renderer = D3D11HeadlessRenderer::new()?;

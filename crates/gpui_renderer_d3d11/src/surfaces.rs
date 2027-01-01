@@ -33,6 +33,10 @@ use crate::directx_renderer::{
     update_buffer,
 };
 
+/// Where the shader reads the luma, then the chroma. The slots before are those of the
+/// paths, bound once for the whole scene.
+const FIRST_PLANE_SLOT: u32 = 4;
+
 /// Draws the surfaces of a renderer, and keeps what that needs from one scene to the next.
 pub(crate) struct Surfaces {
     vertex: ID3D11VertexShader,
@@ -181,9 +185,9 @@ impl Surfaces {
             context.VSSetConstantBuffers(2, Some(slice::from_ref(&self.params)));
             context.PSSetConstantBuffers(2, Some(slice::from_ref(&self.params)));
             context.PSSetSamplers(0, Some(slice::from_ref(sampler)));
-            context.PSSetShaderResources(2, Some(&views));
+            context.PSSetShaderResources(FIRST_PLANE_SLOT, Some(&views));
             context.DrawInstanced(4, 1, 0, 0);
-            context.PSSetShaderResources(2, Some(&[None, None]));
+            context.PSSetShaderResources(FIRST_PLANE_SLOT, Some(&[None, None]));
         }
         self.drawn.push(surface.frame.clone());
         Ok(())

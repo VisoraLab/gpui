@@ -490,7 +490,8 @@ enum TouchGestureState {
     },
     /// The touch caught a fling: it is a pan from its first pixel, and can
     /// never be a tap, but its axis is its own — decided by its first
-    /// movement, not inherited from the fling it stopped.
+    /// movement, not inherited from the fling it stopped. As any touch, it
+    /// can still be claimed as a touch drag when it starts.
     Caught(ActiveTouch),
     LongPressing(ActiveTouch),
     TouchDragging(ActiveTouch),
@@ -951,19 +952,26 @@ impl TouchGestureRecognizer {
         };
     }
 
+    /// Offers the touch `id`, which just started, as a touch drag, also if it
+    /// stopped a fling: what it came down on may not be what flings.
     pub(crate) fn offer_touch_drag(&mut self, id: TouchId) -> Option<RecognizedTouchGesture> {
-        let TouchGestureState::Pending {
-            touch,
-            touch_drag_offered,
-            ..
-        } = &mut self.state
-        else {
-            return None;
+        let touch = match &mut self.state {
+            TouchGestureState::Pending {
+                touch,
+                touch_drag_offered,
+                ..
+            } if touch.id == id && !*touch_drag_offered => {
+                *touch_drag_offered = true;
+                touch
+            }
+            TouchGestureState::Caught(touch) if touch.id == id => touch,
+            TouchGestureState::Idle
+            | TouchGestureState::Pending { .. }
+            | TouchGestureState::Panning { .. }
+            | TouchGestureState::Caught(_)
+            | TouchGestureState::LongPressing(_)
+            | TouchGestureState::TouchDragging(_) => return None,
         };
-        if touch.id != id || *touch_drag_offered {
-            return None;
-        }
-        *touch_drag_offered = true;
         Some(RecognizedTouchGesture::TouchDrag(TouchDragEvent {
             phase: TouchPhase::Started,
             start_position: touch.start_position,
@@ -981,14 +989,19 @@ impl TouchGestureRecognizer {
                 touch,
                 touch_drag_offered: true,
                 ..
-            } => TouchGestureState::TouchDragging(touch),
+            }
+            | TouchGestureState::Caught(touch) => TouchGestureState::TouchDragging(touch),
             other @ (TouchGestureState::Idle
             | TouchGestureState::Pending { .. }
             | TouchGestureState::Panning { .. }
-            | TouchGestureState::Caught(_)
             | TouchGestureState::LongPressing(_)
             | TouchGestureState::TouchDragging(_)) => other,
         };
+    }
+
+    /// Whether the touch under way was claimed as a touch drag.
+    pub(crate) fn is_touch_dragging(&self) -> bool {
+        matches!(self.state, TouchGestureState::TouchDragging(_))
     }
 
     /// Drops the fling the last pan was given, before it moved anything.

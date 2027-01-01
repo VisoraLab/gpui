@@ -6873,11 +6873,21 @@ impl Window {
         if !self.touch_prediction_enabled {
             event.predicted_position = None;
         }
-        let recognized_gestures = self.touch_gestures.handle_event(&event);
+        let mut recognized_gestures = self.touch_gestures.handle_event(&event);
         if event.phase == crate::TouchPhase::Started
             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
         {
             self.dispatch_recognized_touch_gesture(touch_drag, cx);
+            if self.touch_gestures.is_touch_dragging() {
+                // The fling it stopped still ends, but it is no longer a pan.
+                recognized_gestures.retain(|gesture| {
+                    !matches!(
+                        gesture,
+                        RecognizedTouchGesture::Scroll(scroll)
+                            if scroll.touch_phase == crate::TouchPhase::Started
+                    )
+                });
+            }
         }
         if event.phase == crate::TouchPhase::Started
             && self.touch_gestures.pending_long_press().is_some()
@@ -11415,6 +11425,70 @@ mod tests {
     }
 
     #[gpui::test]
+    fn touch_drag_is_claimed_by_a_touch_that_stops_a_fling(cx: &mut TestAppContext) {
+        let (claims, drags) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(Vec::new())));
+        let scrolls = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window({
+            let (claims, drags, scrolls) = (claims.clone(), drags.clone(), scrolls.clone());
+            move |_, _| FlingAndDragListener {
+                claims,
+                drags,
+                scrolls,
+            }
+        });
+        let now = crate::Instant::now();
+        let flick = |cx: &mut TestAppContext| {
+            for (phase, x, before) in [
+                (TouchPhase::Started, 0., 30),
+                (TouchPhase::Moved, 40., 20),
+                (TouchPhase::Moved, 80., 10),
+                (TouchPhase::Ended, 80., 9),
+            ] {
+                let event = TouchEvent {
+                    id: TouchId(1),
+                    phase,
+                    position: point(px(x), px(0.)),
+                    predicted_position: None,
+                    force: None,
+                    timestamp: now.checked_sub(Duration::from_millis(before)),
+                };
+                window
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_event(event.to_platform_input(), cx);
+                    })
+                    .unwrap();
+            }
+            let flings = window.update(cx, |_, window, _| window.touch_gestures.has_momentum());
+            assert!(flings.unwrap());
+        };
+
+        flick(cx);
+        claims.set(true);
+        drags.borrow_mut().clear();
+        scrolls.borrow_mut().clear();
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Started, 10.);
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Moved, 30.);
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Ended, 40.);
+        assert_eq!(
+            drags.borrow().as_slice(),
+            [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended]
+        );
+        // The fling ends, and the touch scrolls nothing.
+        assert_eq!(scrolls.borrow().as_slice(), [TouchPhase::Ended]);
+
+        // Left alone, it is still a pan from its first pixel.
+        claims.set(false);
+        flick(cx);
+        scrolls.borrow_mut().clear();
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Started, 10.);
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Moved, 12.);
+        assert_eq!(
+            scrolls.borrow().as_slice(),
+            [TouchPhase::Ended, TouchPhase::Started, TouchPhase::Moved]
+        );
+    }
+
+    #[gpui::test]
     fn back_gesture_is_claimed_by_the_innermost_listener(cx: &mut TestAppContext) {
         let claims = Rc::new(RefCell::new(Vec::new()));
         let window = cx.add_window({
@@ -11462,6 +11536,39 @@ mod tests {
                     .h_full()
                     .on_back_gesture(claim("outer"))
                     .child(div().w(px(50.)).h_full().on_back_gesture(claim("inner"))),
+            )
+        }
+    }
+
+    struct FlingAndDragListener {
+        /// Whether it claims the touch drags.
+        claims: Rc<Cell<bool>>,
+        drags: Rc<RefCell<Vec<TouchPhase>>>,
+        scrolls: Rc<RefCell<Vec<TouchPhase>>>,
+    }
+
+    impl Render for FlingAndDragListener {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (claims, drags) = (self.claims.clone(), self.drags.clone());
+            let scrolls = self.scrolls.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |event: &TouchDragEvent, phase, window, _| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        drags.borrow_mut().push(event.phase);
+                        if event.phase == TouchPhase::Started && claims.get() {
+                            window.prevent_default();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &crate::ScrollEvent, phase, _, _| {
+                        if phase == DispatchPhase::Bubble {
+                            scrolls.borrow_mut().push(event.touch_phase);
+                        }
+                    });
+                },
             )
         }
     }

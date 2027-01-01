@@ -812,9 +812,19 @@ impl WindowsWindowInner {
         if !self.is_registered() {
             return;
         }
+        // Windows slides the top of a maximized window without a native title bar past
+        // the edge of the screen when it opens, then jumps back. Open it in place.
+        let skips_transition =
+            self.hide_title_bar && (self.state.is_maximized() || show == SW_SHOWMAXIMIZED);
+        if skips_transition {
+            disable_dwm_transitions(self.hwnd, true);
+        }
         // SAFETY: The frame callback returned without closing this window.
         unsafe {
             let _ = ShowWindow(self.hwnd, show);
+        }
+        if skips_transition {
+            disable_dwm_transitions(self.hwnd, false);
         }
         if self.is_registered() {
             self.state.sync_after_placement();
@@ -2599,6 +2609,21 @@ fn visible_frame_rect(hwnd: HWND) -> Result<RECT> {
         )?;
     }
     Ok(frame)
+}
+
+/// Whether Windows shows, hides and resizes the window without animating it.
+fn disable_dwm_transitions(hwnd: HWND, disabled: bool) {
+    let disabled = BOOL::from(disabled);
+    // SAFETY: The attribute reads a BOOL from the supplied buffer during the call.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const disabled).cast(),
+            std::mem::size_of_val(&disabled) as u32,
+        )
+        .log_err();
+    }
 }
 
 /// Pop-ups are created as overlapped windows, which Windows 11 outlines with its window border.

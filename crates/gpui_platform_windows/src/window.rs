@@ -158,8 +158,10 @@ struct WindowsWindowState {
     frame: Cell<Bounds<DevicePixels>>,
     client_size: Cell<Size<DevicePixels>>,
     min_size: Option<Size<Pixels>>,
-    /// Of the client area, kept while the user resizes the window with Shift held.
+    /// Of the client area, kept once the user held Shift while resizing the window.
     resize_aspect_ratio: Cell<Option<f32>>,
+    /// Shift was held since the current resize began.
+    resize_keeps_ratio: Cell<bool>,
     restore: Cell<Option<Restore>>,
     border_offset: WindowBorderOffset,
     window_theme: RefCell<Option<Owned<HTHEME>>>,
@@ -277,6 +279,7 @@ impl WindowsWindowState {
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
             resize_aspect_ratio: Cell::new(None),
+            resize_keeps_ratio: Cell::new(false),
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
             frame_requested: Arc::new(AtomicBool::new(false)),
@@ -3754,6 +3757,99 @@ mod tests {
             counts.push(releases.get());
         }
         assert_eq!(counts, [1, 1, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn press_on_top_resize_border_is_outside_content() -> anyhow::Result<()> {
+        use gpui::{DispatchEventResult, PlatformInput, px};
+        use std::rc::Rc;
+        use windows::Win32::{
+            Foundation::{LPARAM, RECT, WPARAM},
+            UI::WindowsAndMessaging::{
+                GetWindowRect, HTCAPTION, HTTOP, SendMessageW, WM_NCLBUTTONDOWN,
+            },
+        };
+
+        let [border, caption] = with_custom_title_bar(|_, hwnd, _, platform| {
+            let inner = platform.window_for_test(hwnd).unwrap();
+            [HTTOP, HTCAPTION].map(|hit| {
+                let pressed = Rc::new(Cell::new(None));
+                inner.state.callbacks.input.set(Some(Box::new({
+                    let pressed = pressed.clone();
+                    move |event| {
+                        if let PlatformInput::MouseDown(event) = event {
+                            pressed.set(Some(event.position));
+                        }
+                        // Handled, or Windows would start its modal loop.
+                        DispatchEventResult {
+                            propagate: false,
+                            default_prevented: false,
+                        }
+                    }
+                })));
+                // SAFETY: The HWND belongs to this thread, and rect is writable.
+                unsafe {
+                    let mut rect = RECT::default();
+                    GetWindowRect(hwnd, &mut rect).unwrap();
+                    let (x, y) = ((rect.left + rect.right) / 2, rect.top + 4);
+                    let at = LPARAM((x as u16 as u32 | (y as u32) << 16) as isize);
+                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(hit as usize)), Some(at));
+                }
+                pressed.get().unwrap()
+            })
+        })?;
+        assert!(border.y < px(0.0), "{border:?}");
+        assert!(caption.y >= px(0.0), "{caption:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn resize_keeps_ratio_after_shift_is_released() -> anyhow::Result<()> {
+        use windows::Win32::{
+            Foundation::{LPARAM, RECT, WPARAM},
+            UI::{
+                Input::KeyboardAndMouse::{SetKeyboardState, VK_SHIFT},
+                WindowsAndMessaging::{
+                    SendMessageW, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SIZING, WMSZ_BOTTOMRIGHT,
+                },
+            },
+        };
+
+        let corrected = with_custom_title_bar(|_, hwnd, _, platform| {
+            let inner = platform.window_for_test(hwnd).unwrap();
+            inner.state.resize_aspect_ratio.set(Some(2.0));
+            let resize = |shifts: &[bool]| {
+                // SAFETY: The HWND belongs to this thread, and the rect outlives the message.
+                unsafe {
+                    SendMessageW(hwnd, WM_ENTERSIZEMOVE, None, None);
+                    let corrected = shifts.iter().map(|shift| {
+                        let mut keys = [0; 256];
+                        keys[VK_SHIFT.0 as usize] = if *shift { 0x80 } else { 0 };
+                        SetKeyboardState(&keys).unwrap();
+                        let free = RECT {
+                            left: 0,
+                            top: 0,
+                            right: 700,
+                            bottom: 700,
+                        };
+                        let mut rect = free;
+                        SendMessageW(
+                            hwnd,
+                            WM_SIZING,
+                            Some(WPARAM(WMSZ_BOTTOMRIGHT as usize)),
+                            Some(LPARAM(&raw mut rect as isize)),
+                        );
+                        rect != free
+                    });
+                    let corrected = corrected.collect::<Vec<_>>();
+                    SendMessageW(hwnd, WM_EXITSIZEMOVE, None, None);
+                    corrected
+                }
+            };
+            [resize(&[false, true, false]), resize(&[false])]
+        })?;
+        assert_eq!(corrected, [vec![false, true, true], vec![false]]);
         Ok(())
     }
 

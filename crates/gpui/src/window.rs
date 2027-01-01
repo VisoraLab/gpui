@@ -2865,7 +2865,8 @@ impl Window {
     }
 
     /// Sets the width of the content divided by its height that the window keeps while the
-    /// user resizes it with Shift held. `None`, the default, leaves the size free.
+    /// user resizes it with Shift held, and until the end of that resize once Shift is released.
+    /// `None`, the default, leaves the size free.
     ///
     /// Only has an effect on Windows.
     pub fn set_resize_aspect_ratio(&self, ratio: Option<f32>) {

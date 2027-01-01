@@ -53,6 +53,14 @@ fn should_suppress_syscommand(wparam: WPARAM, lparam: LPARAM) -> bool {
     cmd == SC_KEYMENU && lparam.0 != VK_SPACE.0 as isize
 }
 
+/// Whether `hit`, the answer to a `WM_NCHITTEST`, is a border that resizes the window.
+fn is_resize_border(hit: u32) -> bool {
+    matches!(
+        hit,
+        HTLEFT | HTRIGHT | HTTOP | HTTOPLEFT | HTTOPRIGHT | HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT
+    )
+}
+
 impl WindowsWindowInner {
     pub(super) fn handle_msg(
         self: &Rc<Self>,
@@ -78,7 +86,10 @@ impl WindowsWindowInner {
             WM_SIZE => self.handle_size_msg(wparam),
             WM_SIZING => self.handle_sizing_msg(wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
-            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
+            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
+                self.state.resize_keeps_ratio.set(false);
+                self.handle_size_move_loop(handle)
+            }
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
             WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
@@ -191,7 +202,11 @@ impl WindowsWindowInner {
     /// Corrects the size that the user gives to the window, before it takes it.
     fn handle_sizing_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let ratio = self.state.resize_aspect_ratio.get()?;
-        if !current_modifiers().shift {
+        // Kept until the end of the resize: Shift is often released just before the button.
+        if current_modifiers().shift {
+            self.state.resize_keeps_ratio.set(true);
+        }
+        if !self.state.resize_keeps_ratio.get() {
             return None;
         }
         let min = self.state.min_size.unwrap_or_default();
@@ -1350,9 +1365,19 @@ impl WindowsWindowInner {
             let physical_point = point(DevicePixels(cursor_point.x), DevicePixels(cursor_point.y));
             let click_count = self.state.click_state.update(button, physical_point);
 
+            let mut position =
+                logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor);
+            // With a custom title bar, the top resize border is over the content. What is
+            // under it must not take the press: the resize keeps the release.
+            if button == MouseButton::Left && is_resize_border(wparam.0 as u32) {
+                let content = Bounds::new(Point::default(), self.state.content_size());
+                if content.contains(&position) {
+                    position.y = px(-1.0);
+                }
+            }
             let input = PlatformInput::MouseDown(MouseDownEvent {
                 button,
-                position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+                position,
                 modifiers: current_modifiers(),
                 click_count,
                 first_mouse: false,
@@ -1407,17 +1432,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_set_cursor(&self, lparam: LPARAM) -> Option<isize> {
-        let resizing = matches!(
-            lparam.loword() as u32,
-            HTLEFT
-                | HTRIGHT
-                | HTTOP
-                | HTTOPLEFT
-                | HTTOPRIGHT
-                | HTBOTTOM
-                | HTBOTTOMLEFT
-                | HTBOTTOMRIGHT
-        );
+        let resizing = is_resize_border(lparam.loword() as u32);
         self.state.resizing_cursor.set(resizing);
         self.apply_cursor(self.resources.platform.upgrade()?.cursor_handle())
             .then_some(1)

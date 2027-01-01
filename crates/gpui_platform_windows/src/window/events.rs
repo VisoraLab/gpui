@@ -238,7 +238,13 @@ impl WindowsWindowInner {
             return;
         };
         if should_resize_renderer {
-            self.state.renderer.borrow_mut().resize(device_size);
+            let mut renderer = self.state.renderer.borrow_mut();
+            let jump = (self.state.jumps_from.take())
+                .and_then(|from| Some(from - self.state.client_origin().log_err()?));
+            match jump {
+                Some(offset) => renderer.resize_holding_frame(device_size, offset),
+                None => renderer.resize(device_size),
+            }
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(self.state.content_size(), self.state.scale_factor.get());

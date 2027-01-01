@@ -31,7 +31,7 @@ mod fade;
 pub(super) mod tooltip;
 
 pub use fade::StateTransitions;
-use fade::{FadeFrame, State, StateFades};
+use fade::{Fade, FadeFrame, State, StateFades};
 
 const DRAG_THRESHOLD: f64 = 2.;
 
@@ -2048,6 +2048,9 @@ impl Interactivity {
                         *clicked_state.borrow_mut() = ElementClickedState::default();
                     }
                 }
+                if let Some(element_state) = element_state.as_deref_mut() {
+                    self.forget_removed_state_styles(element_state);
+                }
 
                 // Ensure we store a focus handle in our element state if we're focusable.
                 // If there's an explicit focus handle we're tracking, use that. Otherwise
@@ -3257,6 +3260,38 @@ impl Interactivity {
         }
     }
 
+    /// Forgets what the styles that this element no longer has were showing: without
+    /// them it does not see the end of a touch press, nor moves their fades, and would
+    /// show them again as they were if it gets them back.
+    fn forget_removed_state_styles(&self, element_state: &mut InteractiveElementState) {
+        let shows_press = self.active_style.is_some() || self.group_active_style.is_some();
+        if mem::replace(&mut element_state.shows_press, shows_press)
+            && !shows_press
+            && let Some(clicked_state) = &element_state.clicked_state
+        {
+            *clicked_state.borrow_mut() = ElementClickedState::default();
+        }
+        if let Some(fades) = &element_state.state_fades {
+            let mut fades = fades.borrow_mut();
+            let StateFades {
+                hover,
+                group_hover,
+                active,
+                group_active,
+            } = &mut *fades;
+            for (fade, has_style) in [
+                (hover, self.hover_style.is_some()),
+                (group_hover, self.group_hover_style.is_some()),
+                (active, self.active_style.is_some()),
+                (group_active, self.group_active_style.is_some()),
+            ] {
+                if !has_style {
+                    *fade = Fade::default();
+                }
+            }
+        }
+    }
+
     /// Whether a style of this element follows the pointer.
     fn follows_pointer(&self) -> bool {
         self.hover_style.is_some()
@@ -3514,6 +3549,8 @@ impl AriaProperties {
 pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
+    /// Whether the element had a style for a press in the last frame.
+    shows_press: bool,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
     /// The fades of the styles that follow the pointer, see [`StateTransitions`].
     state_fades: Option<RefCell<StateFades>>,
@@ -6793,6 +6830,8 @@ mod tests {
 
     /// A 50px button that grows to 80px wide while it shows as active, and counts its clicks.
     struct TouchPressButton {
+        /// Without it, the button has no style of its own while it is pressed.
+        styled: Rc<Cell<bool>>,
         width: Rc<Cell<Pixels>>,
         clicks: Rc<Cell<usize>>,
     }
@@ -6805,8 +6844,11 @@ mod tests {
                 div()
                     .id("button")
                     .size(px(50.))
-                    .active(|style| style.w(px(80.)))
-                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                    .when(self.styled.get(), |button| {
+                        button
+                            .active(|style| style.w(px(80.)))
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                    })
                     .child(canvas(
                         move |bounds, _, _| width.set(bounds.size.width),
                         |_, _, _, _| {},
@@ -6817,23 +6859,31 @@ mod tests {
 
     struct TouchPressTest {
         window: AnyWindowHandle,
+        styled: Rc<Cell<bool>>,
         width: Rc<Cell<Pixels>>,
         clicks: Rc<Cell<usize>>,
     }
 
     impl TouchPressTest {
         fn new(cx: &mut TestAppContext) -> Self {
+            let styled = Rc::new(Cell::new(true));
             let width = Rc::new(Cell::new(px(0.)));
             let clicks = Rc::new(Cell::new(0));
             let window = AnyWindowHandle::from(cx.add_window({
+                let styled = styled.clone();
                 let width = width.clone();
                 let clicks = clicks.clone();
-                move |_, _| TouchPressButton { width, clicks }
+                move |_, _| TouchPressButton {
+                    styled,
+                    width,
+                    clicks,
+                }
             }));
             cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
             Self {
                 window,
+                styled,
                 width,
                 clicks,
             }
@@ -6912,6 +6962,24 @@ mod tests {
         );
         assert!(!test.is_active());
         assert_eq!(test.clicks.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_press_ends_with_the_active_style_it_shows(cx: &mut TestAppContext) {
+        let test = TouchPressTest::new(cx);
+        let position = point(px(10.), px(10.));
+
+        test.touch(cx, TouchPhase::Started, position);
+        // What the tap changes takes the style away before the press is released.
+        test.styled.set(false);
+        test.touch(cx, TouchPhase::Ended, position);
+        assert_eq!(test.clicks.get(), 1);
+        let pressed_for = GestureTuning::default().min_press_duration;
+        test.wait(cx, pressed_for + Duration::from_millis(1));
+
+        test.styled.set(true);
+        test.wait(cx, Duration::ZERO);
+        assert!(!test.is_active(), "the press ended meanwhile");
     }
 
     #[gpui::test]
@@ -7350,6 +7418,38 @@ mod tests {
         test.asks_next_frame(cx);
         test.wait(cx, Duration::ZERO);
         assert!(!test.asks_next_frame(cx));
+    }
+
+    #[gpui::test]
+    fn a_style_taken_away_comes_back_without_its_last_fade(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_state_transitions(TRANSITIONS));
+        let test = FadeTest::new(
+            cx,
+            FadingButton {
+                hover: false,
+                press: true,
+            },
+        );
+        let set_press = |cx: &mut TestAppContext, press| {
+            cx.update_window(test.window, |view, _, cx| {
+                view.downcast::<FadingButton>()
+                    .unwrap()
+                    .update(cx, |button, cx| {
+                        button.press = press;
+                        cx.notify();
+                    });
+            })
+            .unwrap();
+        };
+        test.move_to(cx, FadeTest::INSIDE);
+        test.press(cx);
+        assert_eq!(test.whiteness(cx), 1.0);
+
+        set_press(cx, false);
+        test.release(cx);
+        set_press(cx, true);
+        test.wait(cx, Duration::ZERO);
+        assert_eq!(test.whiteness(cx), 0.0, "nothing is left to fade");
     }
 
     #[gpui::test]

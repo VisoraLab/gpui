@@ -20,6 +20,16 @@ pub enum SurfaceSource {
     /// A frame in an Android hardware buffer
     #[cfg(target_os = "android")]
     HardwareBuffer(std::sync::Arc<crate::HardwareBufferFrame>),
+    /// A frame in a shared Direct3D 11 texture
+    #[cfg(target_os = "windows")]
+    D3d11(std::sync::Arc<crate::D3d11Frame>),
+}
+
+#[cfg(target_os = "windows")]
+impl From<std::sync::Arc<crate::D3d11Frame>> for SurfaceSource {
+    fn from(value: std::sync::Arc<crate::D3d11Frame>) -> Self {
+        SurfaceSource::D3d11(value)
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -56,7 +66,8 @@ pub struct Surface {
     target_os = "ios",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "android"
+    target_os = "android",
+    target_os = "windows"
 ))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
@@ -120,7 +131,8 @@ impl Element for Surface {
                 target_os = "ios",
                 target_os = "linux",
                 target_os = "freebsd",
-                target_os = "android"
+                target_os = "android",
+                target_os = "windows"
             )),
             allow(unused_variables)
         )]
@@ -133,7 +145,8 @@ impl Element for Surface {
                 target_os = "ios",
                 target_os = "linux",
                 target_os = "freebsd",
-                target_os = "android"
+                target_os = "android",
+                target_os = "windows"
             )),
             allow(unused_variables)
         )]
@@ -158,6 +171,11 @@ impl Element for Surface {
             }
             #[cfg(target_os = "android")]
             SurfaceSource::HardwareBuffer(frame) => {
+                let new_bounds = self.object_fit.get_bounds(bounds, frame.size);
+                window.paint_surface(new_bounds, frame.clone());
+            }
+            #[cfg(target_os = "windows")]
+            SurfaceSource::D3d11(frame) => {
                 let new_bounds = self.object_fit.get_bounds(bounds, frame.size);
                 window.paint_surface(new_bounds, frame.clone());
             }

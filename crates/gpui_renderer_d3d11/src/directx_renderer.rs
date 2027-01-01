@@ -10,9 +10,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, D3d11Frame, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface,
+    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch,
+    Quad, Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -69,6 +70,7 @@ use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+use crate::surfaces::Surfaces;
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -106,6 +108,7 @@ pub struct D3D11Renderer {
     resources: Option<DirectXResources>,
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
+    surfaces: Surfaces,
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
@@ -287,6 +290,7 @@ impl D3D11Renderer {
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
+        let surfaces = Surfaces::new(&devices.device).context("Creating surface pipeline")?;
         let direct_composition = create_direct_composition(&devices, &resources, target)?;
 
         Ok(Self {
@@ -296,6 +300,7 @@ impl D3D11Renderer {
             resources: Some(resources),
             globals,
             pipelines,
+            surfaces,
             direct_composition,
             font_rendering_params,
             invalidate_devices,
@@ -458,6 +463,7 @@ impl D3D11Renderer {
             .context("Creating DirectXGlobalElements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectXRenderPipelines")?;
+        let surfaces = Surfaces::new(&devices.device).context("Creating surface pipeline")?;
 
         let direct_composition = create_direct_composition(&devices, &resources, target)?;
 
@@ -474,6 +480,7 @@ impl D3D11Renderer {
         self.resources = Some(resources);
         self.globals = globals;
         self.pipelines = pipelines;
+        self.surfaces = surfaces;
         self.direct_composition = direct_composition;
         self.skip_draws = true;
         Ok(())
@@ -580,7 +587,9 @@ impl D3D11Renderer {
             })?;
         }
         self.discard_depth_buffer();
-        Ok(())
+        let devices = self.devices.as_ref().context("devices missing")?;
+        self.surfaces
+            .finish_scene(&devices.device, &devices.device_context)
     }
 
     /// Render `scene` to an offscreen CPU image **without presenting** so
@@ -983,10 +992,38 @@ impl D3D11Renderer {
     }
 
     fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
-        if surfaces.is_empty() {
-            return Ok(());
+        let devices = self.devices.as_ref().context("devices missing")?;
+        for surface in surfaces {
+            self.surfaces.draw(
+                &devices.device,
+                &devices.device_context,
+                &self.globals.sampler,
+                surface,
+            )?;
         }
         Ok(())
+    }
+
+    /// Opens the texture of `frame` on the device of this renderer, and returns whether it
+    /// can be drawn.
+    pub fn prepare_surface(&mut self, frame: &D3d11Frame) -> bool {
+        let Some(devices) = &self.devices else {
+            return false;
+        };
+        // Also here, as a window that is not drawn finishes no scene.
+        self.surfaces.release_finished(&devices.device_context);
+        self.surfaces
+            .prepare(&devices.device, frame)
+            .inspect_err(|error| log::info!("cannot open a surface: {error:#}"))
+            .is_ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_frames(&mut self) -> usize {
+        if let Some(devices) = &self.devices {
+            self.surfaces.release_finished(&devices.device_context);
+        }
+        self.surfaces.held_frames()
     }
 
     /// Returns the specifications of the GPU used by this renderer.
@@ -1722,7 +1759,7 @@ fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
 }
 
 #[inline]
-fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+pub(crate) fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC::default();
     desc.RenderTarget[0].BlendEnable = false.into();
     desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
@@ -1740,7 +1777,7 @@ fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> 
 }
 
 #[inline]
-fn create_depth_stencil_state(
+pub(crate) fn create_depth_stencil_state(
     device: &ID3D11Device,
     write_mask: D3D11_DEPTH_WRITE_MASK,
 ) -> Result<ID3D11DepthStencilState> {
@@ -1789,7 +1826,10 @@ fn create_blend_state_for_subpixel_rendering(device: &ID3D11Device) -> Result<ID
 }
 
 #[inline]
-fn create_vertex_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11VertexShader> {
+pub(crate) fn create_vertex_shader(
+    device: &ID3D11Device,
+    bytes: &[u8],
+) -> Result<ID3D11VertexShader> {
     unsafe {
         let mut shader = None;
         device.CreateVertexShader(bytes, None, Some(&mut shader))?;
@@ -1798,7 +1838,10 @@ fn create_vertex_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11Ver
 }
 
 #[inline]
-fn create_fragment_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11PixelShader> {
+pub(crate) fn create_fragment_shader(
+    device: &ID3D11Device,
+    bytes: &[u8],
+) -> Result<ID3D11PixelShader> {
     unsafe {
         let mut shader = None;
         device.CreatePixelShader(bytes, None, Some(&mut shader))?;
@@ -1807,7 +1850,7 @@ fn create_fragment_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11P
 }
 
 #[inline]
-fn create_constant_buffer<T>(device: &ID3D11Device) -> Result<Option<ID3D11Buffer>> {
+pub(crate) fn create_constant_buffer<T>(device: &ID3D11Device) -> Result<Option<ID3D11Buffer>> {
     const { assert!(std::mem::size_of::<T>() != 0 && std::mem::size_of::<T>().is_multiple_of(16)) };
     let desc = D3D11_BUFFER_DESC {
         ByteWidth: std::mem::size_of::<T>() as u32,
@@ -1857,7 +1900,7 @@ fn create_buffer_view(
 }
 
 #[inline]
-fn update_buffer<T>(
+pub(crate) fn update_buffer<T>(
     device_context: &ID3D11DeviceContext,
     buffer: &ID3D11Buffer,
     data: &[T],
@@ -1888,7 +1931,7 @@ fn update_batch_start(
 }
 
 #[inline]
-fn set_pipeline_state(
+pub(crate) fn set_pipeline_state(
     device_context: &ID3D11DeviceContext,
     buffer_view: &[Option<ID3D11ShaderResourceView>],
     topology: D3D_PRIMITIVE_TOPOLOGY,
@@ -1932,6 +1975,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Surface,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1976,6 +2020,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::Surface, ShaderStage::Vertex) => compiled_shader!("surface_vs"),
+            (ShaderModule::Surface, ShaderStage::Fragment) => compiled_shader!("surface_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

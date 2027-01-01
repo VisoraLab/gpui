@@ -1227,6 +1227,8 @@ pub struct PaintSurface {
     pub frame: std::sync::Arc<crate::DmaBufFrame>,
     #[cfg(target_os = "android")]
     pub frame: std::sync::Arc<crate::HardwareBufferFrame>,
+    #[cfg(target_os = "windows")]
+    pub frame: std::sync::Arc<crate::D3d11Frame>,
 }
 
 impl From<PaintSurface> for Primitive {

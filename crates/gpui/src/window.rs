@@ -6014,6 +6014,41 @@ impl Window {
         self.platform_window.prepare_surface(frame)
     }
 
+    /// Paint a video frame into the scene for the next frame at the current z-index.
+    ///
+    /// Nothing is painted if the GPU cannot use the frame: check that with
+    /// [`Window::prepare_surface`]. This method should only be called as part of the
+    /// paint phase of element drawing.
+    #[cfg(target_os = "windows")]
+    pub fn paint_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        frame: std::sync::Arc<crate::D3d11Frame>,
+    ) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.rendered_frame.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            frame,
+        });
+    }
+
+    /// Makes a video frame available to the GPU that draws this window, and returns
+    /// whether [`Window::paint_surface`] can paint it.
+    ///
+    /// It cannot when the texture of the frame was created on another GPU, or when the
+    /// driver cannot share it.
+    #[cfg(target_os = "windows")]
+    pub fn prepare_surface(&self, frame: &std::sync::Arc<crate::D3d11Frame>) -> bool {
+        self.platform_window.prepare_surface(frame)
+    }
+
     /// Shows `frame` at once in place of the frame that the system's compositor shows
     /// itself, beneath the window, without drawing the window again: the next frame of
     /// a video, when nothing else changes. Returns whether it did, which it only does

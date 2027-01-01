@@ -1425,3 +1425,65 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Surfaces
+**
+*/
+
+// Each row of 16 bytes matches `SurfaceParams` in `surfaces.rs`.
+cbuffer SurfaceParams: register(b2) {
+    Bounds surface_bounds;
+    Bounds surface_content_mask;
+    // Rows of the matrix from YCbCr to RGB.
+    float4 surface_red;
+    float4 surface_green;
+    float4 surface_blue;
+    // Rows of the matrix from a position in the bounds to one in the picture. The last
+    // component is padding.
+    float4 surface_position_x;
+    float4 surface_position_y;
+    // From where to sample luma to where to sample its chroma.
+    float2 surface_chroma_offset;
+    // The part of the texture that the picture covers, from its top left corner.
+    float2 surface_picture_scale;
+    // The last positions to sample in each plane.
+    float2 surface_luma_limit;
+    float2 surface_chroma_limit;
+};
+
+Texture2DArray<float4> t_surface_luma: register(t2);
+Texture2DArray<float4> t_surface_chroma: register(t3);
+
+struct SurfaceFragmentInput {
+    float4 position: SV_Position;
+    float2 texture_position: POSITION;
+};
+
+SurfaceFragmentInput surface_vertex(uint vertex_id: SV_VertexID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    ClippedVertex vertex = clip_to_mask(unit_vertex, surface_bounds, surface_content_mask);
+    float3 position = float3(vertex.unit_vertex, 1.0);
+
+    SurfaceFragmentInput output;
+    output.position = to_device_position_impl(vertex.position);
+    output.texture_position = surface_picture_scale * float2(
+        dot(surface_position_x.xyz, position),
+        dot(surface_position_y.xyz, position));
+    return output;
+}
+
+float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
+    float2 luma = min(input.texture_position, surface_luma_limit);
+    float2 chroma = min(input.texture_position + surface_chroma_offset, surface_chroma_limit);
+    float4 y_cb_cr = float4(
+        t_surface_luma.SampleLevel(s_sprite, float3(luma, 0.0), 0.0).r,
+        t_surface_chroma.SampleLevel(s_sprite, float3(chroma, 0.0), 0.0).rg,
+        1.0);
+    return float4(
+        dot(surface_red, y_cb_cr),
+        dot(surface_green, y_cb_cr),
+        dot(surface_blue, y_cb_cr),
+        1.0);
+}

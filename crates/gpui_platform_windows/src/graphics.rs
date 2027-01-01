@@ -127,6 +127,15 @@ impl GraphicsRenderer {
         }
     }
 
+    pub(crate) fn prepare_surface(&mut self, _frame: &gpui::D3d11Frame) -> bool {
+        match *self {
+            #[cfg(feature = "d3d11")]
+            Self::D3D11(ref mut renderer) => renderer.prepare_surface(_frame),
+            #[cfg(test)]
+            Self::Unrendered => false,
+        }
+    }
+
     pub(crate) fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         match *self {
             #[cfg(feature = "d3d11")]

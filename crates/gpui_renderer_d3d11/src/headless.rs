@@ -402,6 +402,199 @@ mod tests {
         Ok(())
     }
 
+    /// The color of each pixel of the 16x16 picture drawn from `shared_frame`, as
+    /// `[y, cb, cr]`.
+    fn picture_color(x: usize, y: usize) -> [u8; 3] {
+        [
+            if x < 8 { 40 } else { 200 },
+            if y < 8 { 60 } else { 180 },
+            90,
+        ]
+    }
+
+    /// A 16x16 picture, surrounded by white, in the second texture of an array that
+    /// another device owns. `None` if this machine cannot share such a texture.
+    fn shared_frame(
+        format: gpui::D3d11FrameFormat,
+        position_matrix: [[f32; 3]; 2],
+        owner: std::sync::Arc<()>,
+    ) -> Result<Option<gpui::D3d11Frame>> {
+        use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_SHARED,
+            D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_DEFAULT,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_SAMPLE_DESC,
+        };
+        use windows::Win32::Graphics::Dxgi::{DXGI_SHARED_RESOURCE_READ, IDXGIResource1};
+
+        const WIDTH: usize = 32;
+        const HEIGHT: usize = 24;
+
+        let mut values = vec![255u8; WIDTH * HEIGHT * 3 / 2];
+        for y in 0..16 {
+            for x in 0..16 {
+                let [luma, cb, cr] = picture_color(x, y);
+                values[y * WIDTH + x] = luma;
+                let chroma = (HEIGHT + y / 2) * WIDTH + x / 2 * 2;
+                values[chroma..chroma + 2].copy_from_slice(&[cb, cr]);
+            }
+        }
+        let (dxgi_format, data) = match format {
+            gpui::D3d11FrameFormat::Nv12 => (DXGI_FORMAT_NV12, values),
+            // The same values once sampled, on 16 bits.
+            gpui::D3d11FrameFormat::P010 => (
+                DXGI_FORMAT_P010,
+                values.iter().flat_map(|value| [*value, *value]).collect(),
+            ),
+        };
+        let empty = vec![255u8; data.len()];
+        let pitch = (data.len() / (HEIGHT * 3 / 2)) as u32;
+        let slices = [&empty, &data].map(|bytes| D3D11_SUBRESOURCE_DATA {
+            pSysMem: bytes.as_ptr().cast(),
+            SysMemPitch: pitch,
+            SysMemSlicePitch: 0,
+        });
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: WIDTH as u32,
+            Height: HEIGHT as u32,
+            MipLevels: 1,
+            ArraySize: 2,
+            Format: dxgi_format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0)
+                as u32,
+        };
+        let producer = DirectXDevices::new()?;
+        let mut texture = None;
+        // SAFETY: `slices` describes each texture of the array, and points to data that
+        // outlives the call.
+        let created = unsafe {
+            (producer.device).CreateTexture2D(&desc, Some(slices.as_ptr()), Some(&mut texture))
+        };
+        if let Err(error) = created {
+            eprintln!("skipping {format:?}: cannot share a texture ({error})");
+            return Ok(None);
+        }
+        let texture = texture.context("texture missing")?;
+        // SAFETY: the handle returned is new, and owned by nothing else. The producer
+        // submits its work before another device reads the texture.
+        let handle = unsafe {
+            producer.device_context.Flush();
+            let handle = texture.cast::<IDXGIResource1>()?.CreateSharedHandle(
+                None,
+                DXGI_SHARED_RESOURCE_READ.0,
+                None,
+            )?;
+            OwnedHandle::from_raw_handle(handle.0)
+        };
+        Ok(Some(gpui::D3d11Frame {
+            size: device_size(16, 16),
+            format,
+            texture: std::sync::Arc::new(handle),
+            texture_size: device_size(WIDTH as i32, HEIGHT as i32),
+            texture_index: 1,
+            // Shows luma as red, Cb as green and Cr as blue.
+            color_matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            chroma_offset: [0.0, 0.0],
+            position_matrix,
+            owner: Box::new(owner),
+        }))
+    }
+
+    #[test]
+    fn surfaces_show_the_picture_of_a_shared_texture() -> Result<()> {
+        use gpui::{Bounds, ContentMask, D3d11FrameFormat, PaintSurface, Point, ScaledPixels};
+
+        const UPRIGHT: [[f32; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        const UPSIDE_DOWN: [[f32; 3]; 2] = [[-1.0, 0.0, 1.0], [0.0, -1.0, 1.0]];
+
+        let rectangle = |x: f32, y: f32, width: f32, height: f32| Bounds {
+            origin: Point {
+                x: ScaledPixels::from(x),
+                y: ScaledPixels::from(y),
+            },
+            size: Size {
+                width: ScaledPixels::from(width),
+                height: ScaledPixels::from(height),
+            },
+        };
+        for (format, position_matrix) in [
+            (D3d11FrameFormat::Nv12, UPRIGHT),
+            (D3d11FrameFormat::P010, UPRIGHT),
+            (D3d11FrameFormat::Nv12, UPSIDE_DOWN),
+        ] {
+            let owner = std::sync::Arc::new(());
+            let Some(frame) = shared_frame(format, position_matrix, owner.clone())? else {
+                continue;
+            };
+            let frame = std::sync::Arc::new(frame);
+            let mut renderer = D3D11HeadlessRenderer::new()?;
+            assert!(renderer.renderer.prepare_surface(&frame));
+
+            // Four times as large as the picture, its last 16 columns masked.
+            let mut scene = Scene::default();
+            scene.insert_primitive(PaintSurface {
+                order: 0,
+                bounds: rectangle(8.0, 8.0, 64.0, 64.0),
+                content_mask: ContentMask {
+                    bounds: rectangle(0.0, 0.0, 56.0, 80.0),
+                },
+                frame: frame.clone(),
+            });
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, device_size(80, 80))?;
+            let pixel = |x: usize, y: usize| {
+                let bytes = &image.as_bytes()[(y * 80 + x) * 4..][..4];
+                [bytes[2], bytes[1], bytes[0]]
+            };
+
+            // Every corner, where sampling must not reach the white padding, and the middle
+            // of each quarter.
+            for (x, y) in [
+                (8, 8),
+                (8, 71),
+                (55, 8),
+                (55, 71),
+                (20, 20),
+                (20, 60),
+                (52, 20),
+                (52, 60),
+            ] {
+                let (from_left, from_top) = ((x - 8) / 4, (y - 8) / 4);
+                let expected = if position_matrix == UPSIDE_DOWN {
+                    picture_color(15 - from_left, 15 - from_top)
+                } else {
+                    picture_color(from_left, from_top)
+                };
+                let shown = pixel(x, y);
+                let near = (shown.iter().zip(expected)).all(|(a, b)| a.abs_diff(b) <= 1);
+                assert!(near, "{format:?} at {x}, {y}: {shown:?}, not {expected:?}");
+            }
+            for (x, y) in [(7, 20), (20, 7), (56, 20), (20, 72)] {
+                assert_eq!(pixel(x, y), [0, 0, 0], "drawn outside, at {x}, {y}");
+            }
+
+            // Reading the image back waited for the GPU: the frame is free again.
+            drop((scene, frame));
+            assert_eq!(renderer.renderer.held_frames(), 0);
+            assert_eq!(std::sync::Arc::strong_count(&owner), 1);
+        }
+        Ok(())
+    }
+
     #[test]
     fn headless_renderer_reuses_target_for_same_size() -> Result<()> {
         let mut renderer = D3D11HeadlessRenderer::new()?;

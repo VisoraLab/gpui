@@ -39,6 +39,8 @@ mod asset_cache;
 mod assets;
 mod atlas;
 mod color;
+#[cfg(target_os = "windows")]
+mod d3d11_frame;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod dma_buf;
 mod easing;
@@ -160,6 +162,8 @@ pub use color::{
     linear_color_stop, linear_gradient, opaque_grey, pattern_slash, red, rgb, rgba,
     solid_background, swap_rgba_pa_to_bgra, transparent_black, transparent_white, white, yellow,
 };
+#[cfg(target_os = "windows")]
+pub use d3d11_frame::{D3d11Frame, D3d11FrameFormat};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub use dma_buf::{DmaBufFormat, DmaBufFrame, DmaBufPlane};
 pub use easing::{
@@ -174,7 +178,8 @@ pub use element::{
     target_os = "ios",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "android"
+    target_os = "android",
+    target_os = "windows"
 ))]
 pub use elements::surface;
 #[doc(hidden)]

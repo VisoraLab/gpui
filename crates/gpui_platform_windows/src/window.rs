@@ -1531,6 +1531,10 @@ impl PlatformWindow for WindowsWindow {
         self.state.renderer.borrow().sprite_atlas()
     }
 
+    fn prepare_surface(&self, frame: &Arc<gpui::D3d11Frame>) -> bool {
+        self.state.renderer.borrow_mut().prepare_surface(frame)
+    }
+
     fn get_raw_handle(&self) -> HWND {
         self.inner.hwnd
     }

@@ -6919,6 +6919,13 @@ impl Window {
         }
         let mut recognized_gestures = self.touch_gestures.handle_event(&event);
         if event.phase == crate::TouchPhase::Started
+            && let Some(pinch) = self.touch_gestures.offer_pinch(&event)
+        {
+            self.dispatch_recognized_touch_gesture(pinch, cx);
+            let claimed = self.default_prevented;
+            recognized_gestures.extend(self.touch_gestures.resolve_pinch(&event, claimed));
+        }
+        if event.phase == crate::TouchPhase::Started
             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
         {
             self.dispatch_recognized_touch_gesture(touch_drag, cx);
@@ -6997,6 +7004,12 @@ impl Window {
                     self.touch_gestures
                         .resolve_touch_drag(self.default_prevented);
                 }
+            }
+            RecognizedTouchGesture::Pinch(pinch) => {
+                self.mouse_position = pinch.position;
+                cx.propagate();
+                self.default_prevented = false;
+                self.dispatch_mouse_event(&pinch, cx);
             }
             RecognizedTouchGesture::LongPress(long_press) => {
                 self.mouse_position = if long_press.phase == crate::TouchPhase::Started {
@@ -11638,6 +11651,81 @@ mod tests {
                     });
                 },
             )
+        }
+    }
+
+    struct PinchListener {
+        /// Whether it claims the pinches.
+        claims: bool,
+        pinches: Rc<RefCell<Vec<(TouchPhase, f32, Pixels)>>>,
+        drags: Rc<RefCell<Vec<TouchPhase>>>,
+    }
+
+    impl Render for PinchListener {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (claims, pinches) = (self.claims, self.pinches.clone());
+            let drags = self.drags.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |event: &TouchDragEvent, phase, window, _| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        drags.borrow_mut().push(event.phase);
+                        if event.phase == TouchPhase::Started {
+                            window.prevent_default();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &crate::PinchEvent, phase, window, _| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        let pinch = (event.phase, event.delta, event.position.x);
+                        pinches.borrow_mut().push(pinch);
+                        if event.phase == TouchPhase::Started && claims {
+                            window.prevent_default();
+                        }
+                    });
+                },
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_claimed_pinch_ends_the_drag_of_the_first_touch(cx: &mut TestAppContext) {
+        use TouchPhase::{Cancelled, Ended, Moved, Started};
+        for claims in [true, false] {
+            let (pinches, drags) = (Rc::default(), Rc::default());
+            let window = cx.add_window(|_, _| PinchListener {
+                claims,
+                pinches: Rc::clone(&pinches),
+                drags: Rc::clone(&drags),
+            });
+            dispatch_touch(window, cx, TouchId(1), Started, 100.);
+            dispatch_touch(window, cx, TouchId(2), Started, 200.);
+            dispatch_touch(window, cx, TouchId(2), Moved, 300.);
+            dispatch_touch(window, cx, TouchId(1), Moved, 50.);
+            dispatch_touch(window, cx, TouchId(2), Ended, 300.);
+            // The one that stays does nothing more.
+            dispatch_touch(window, cx, TouchId(1), Moved, 0.);
+            dispatch_touch(window, cx, TouchId(1), Ended, 0.);
+            let (pinches, drags) = (pinches.borrow(), drags.borrow());
+            if claims {
+                assert_eq!(
+                    pinches.as_slice(),
+                    [
+                        (Started, 0., px(150.)),
+                        (Moved, 1., px(200.)),
+                        (Moved, 0.25, px(175.)),
+                        (Ended, 0., px(175.)),
+                    ]
+                );
+                assert_eq!(drags.as_slice(), [Started, Cancelled]);
+            } else {
+                assert_eq!(pinches.as_slice(), [(Started, 0., px(150.))]);
+                assert_eq!(drags.as_slice(), [Started, Moved, Moved, Ended]);
+            }
         }
     }
 

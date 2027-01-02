@@ -11,9 +11,9 @@ use std::{
 use anyhow::{Context, Result};
 use gpui::{
     AtlasTextureId, D3d11Frame, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface,
-    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, Point, PolychromeSprite,
-    PrimitiveBatch, Quad, Scene, Shadow, Size, SubpixelSprite, Underline,
-    WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch,
+    Quad, Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -38,14 +38,14 @@ use windows::{
                 D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCILOP_DESC, D3D11_DEPTH_WRITE_MASK,
                 D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID,
                 D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_MAP_WRITE_DISCARD,
-                D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC,
-                D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC, D3D11_STENCIL_OP_KEEP,
-                D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-                D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
-                ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
-                ID3D11DeviceContext1, ID3D11PixelShader, ID3D11RasterizerState,
-                ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-                ID3D11Texture2D, ID3D11VertexShader, ID3DUserDefinedAnnotation,
+                D3D11_RASTERIZER_DESC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC,
+                D3D11_STENCIL_OP_KEEP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState,
+                ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+                ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11PixelShader,
+                ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+                ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+                ID3DUserDefinedAnnotation,
             },
             DirectComposition::{
                 DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget,
@@ -63,7 +63,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, HSTRING, Interface},
+    core::{HSTRING, Interface},
 };
 
 use crate::FontRenderingParams;
@@ -110,9 +110,6 @@ pub struct D3D11Renderer {
     pipelines: DirectXRenderPipelines,
     surfaces: Surfaces,
     direct_composition: Option<DirectComposition>,
-    /// The window still shows the previous swap chain, until the next present
-    /// replaces it. See [`Self::resize_holding_frame`].
-    holds_frame: bool,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
 
@@ -305,7 +302,6 @@ impl D3D11Renderer {
             pipelines,
             surfaces,
             direct_composition,
-            holds_frame: false,
             font_rendering_params,
             invalidate_devices,
             width: 1,
@@ -425,18 +421,7 @@ impl D3D11Renderer {
             .as_ref()
             .context("offscreen renderers have no swap chain to present")?;
         let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
-        result.ok().context("Presenting swap chain failed")?;
-        if self.holds_frame {
-            self.holds_frame = false;
-            let devices = self.devices.as_ref().context("devices missing")?;
-            // Until the GPU is done with the frame, the new swap chain shows nothing.
-            wait_for_gpu(devices)?;
-            if let Some(composition) = &self.direct_composition {
-                composition.move_content(0.0, 0.0)?;
-                composition.set_swap_chain(swap_chain)?;
-            }
-        }
-        Ok(())
+        result.ok().context("Presenting swap chain failed")
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -497,7 +482,6 @@ impl D3D11Renderer {
         self.pipelines = pipelines;
         self.surfaces = surfaces;
         self.direct_composition = direct_composition;
-        self.holds_frame = false;
         self.skip_draws = true;
         Ok(())
     }
@@ -730,49 +714,6 @@ impl D3D11Renderer {
             // The vsync thread must recreate the devices because the window lost its render target.
             self.invalidate_devices.store(true, Ordering::Release);
         }
-    }
-
-    /// Resizes for a window that jumps to another place, such as into fullscreen.
-    /// Windows shows the new bounds before the first frame drawn for them, with
-    /// the previous frame in their top left corner. Keep that frame where it was
-    /// on the screen instead, `offset` pixels from the new origin, and replace it
-    /// at once by the next one.
-    pub fn resize_holding_frame(
-        &mut self,
-        new_size: Size<DevicePixels>,
-        offset: Point<DevicePixels>,
-    ) {
-        if let Err(error) = self.hold_frame(offset) {
-            log::warn!("cannot hold the frame of a window that jumps: {error:#}");
-        }
-        self.resize(new_size);
-    }
-
-    fn hold_frame(&mut self, offset: Point<DevicePixels>) -> Result<()> {
-        // Without DirectComposition, the frame can't be moved. If one is held
-        // already, the current swap chain hasn't been shown.
-        let Some(composition) = self
-            .direct_composition
-            .as_ref()
-            .filter(|_| !self.holds_frame)
-        else {
-            return Ok(());
-        };
-        let devices = self.devices.as_ref().context("devices missing")?;
-        let resources = self.resources.as_mut().context("resources missing")?;
-        let swap_chain = create_swap_chain_for_composition(
-            &devices.dxgi_factory,
-            &devices.device,
-            self.width,
-            self.height,
-        )?;
-        composition.move_content(offset.x.0 as f32, offset.y.0 as f32)?;
-        composition.commit()?;
-        // The visual keeps the previous swap chain alive.
-        resources.swap_chain = Some(swap_chain);
-        resources.recreate_resources(devices, self.width, self.height)?;
-        self.holds_frame = true;
-        Ok(())
     }
 
     pub(crate) fn try_resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
@@ -1285,23 +1226,9 @@ impl DirectComposition {
         unsafe {
             self.comp_visual.SetContent(swap_chain)?;
             self.comp_target.SetRoot(&self.comp_visual)?;
-        }
-        self.commit()
-    }
-
-    /// Applied by the next commit, along with the other changes.
-    fn move_content(&self, x: f32, y: f32) -> Result<()> {
-        // SAFETY: The visual is live and both calls only take a number.
-        unsafe {
-            self.comp_visual.SetOffsetX2(x)?;
-            self.comp_visual.SetOffsetY2(y)?;
+            self.comp_device.Commit()?;
         }
         Ok(())
-    }
-
-    fn commit(&self) -> Result<()> {
-        // SAFETY: The composition device is live.
-        unsafe { self.comp_device.Commit() }.context("Committing the composition")
     }
 }
 
@@ -1621,35 +1548,6 @@ fn clear_color(background_appearance: WindowBackgroundAppearance) -> [f32; 4] {
         WindowBackgroundAppearance::Opaque => [1.0f32; 4],
         _ => [0.0f32; 4],
     }
-}
-
-/// Blocks until the GPU has executed everything submitted so far.
-fn wait_for_gpu(devices: &DirectXRendererDevices) -> Result<()> {
-    let desc = D3D11_QUERY_DESC {
-        Query: D3D11_QUERY_EVENT,
-        MiscFlags: 0,
-    };
-    let mut query = None;
-    // SAFETY: The device is live, and `desc` and `query` outlive the call.
-    unsafe { devices.device.CreateQuery(&desc, Some(&mut query)) }?;
-    let query = query.context("missing GPU query")?;
-    let mut done = BOOL(0);
-    // SAFETY: The query belongs to this context's device.
-    unsafe { devices.device_context.End(&query) };
-    while !done.as_bool() {
-        // SAFETY: An event query writes one BOOL, which `done` has room for. A lost
-        // device returns an error.
-        unsafe {
-            devices.device_context.GetData(
-                &query,
-                Some((&raw mut done).cast()),
-                std::mem::size_of::<BOOL>() as u32,
-                0,
-            )
-        }?;
-        std::thread::yield_now();
-    }
-    Ok(())
 }
 
 #[inline]

@@ -1,6 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod aspect;
+mod curtain;
 mod direct_manipulation;
 mod events;
 mod popup;
@@ -205,9 +206,8 @@ struct WindowsWindowState {
     /// An explicit placement or a restore is already sized for the destination.
     /// WM_DPICHANGED must only adjust its invisible borders, not scale it again.
     pending_dpi_change_frame: Cell<Option<Bounds<DevicePixels>>>,
-    /// Where the client area was on the screen, while the window enters or
-    /// leaves fullscreen, for the next resize to keep the shown frame there.
-    pub(crate) jumps_from: Cell<Option<Point<DevicePixels>>>,
+    /// Hides the window while it enters or leaves fullscreen.
+    curtain: RefCell<Option<curtain::Curtain>>,
     pending_show: Cell<Option<SHOW_WINDOW_CMD>>,
     hwnd: HWND,
     a11y: A11yState,
@@ -299,7 +299,7 @@ impl WindowsWindowState {
             pending_caption_cancel: Cell::new(None),
             display: Cell::new(display),
             pending_dpi_change_frame: Cell::new(None),
-            jumps_from: Cell::new(None),
+            curtain: RefCell::new(None),
             pending_show: Cell::new(None),
             hwnd,
             direct_manipulation,
@@ -696,8 +696,7 @@ impl WindowsWindowInner {
                 }
                 let style = WINDOW_STYLE(get_window_long(this.hwnd, GWL_STYLE) as _);
                 let display = this.state.display.get();
-                // Changing the style can already resize the client area, in place.
-                let origin = this.state.client_origin().log_err();
+                this.draw_curtain();
                 if let Some(Restore::Fullscreen {
                     style: windowed,
                     frame,
@@ -715,7 +714,6 @@ impl WindowsWindowInner {
                         .border_offset
                         .update(this.hwnd, dpi, this.hide_title_bar)
                         .log_err();
-                    this.state.jumps_from.set(origin);
                     if this.state.is_maximized() {
                         this.state.restore.set(Some(Restore::Maximized(frame)));
                         this.state.place_maximized(display.handle).log_err();
@@ -733,13 +731,12 @@ impl WindowsWindowInner {
                     unsafe {
                         set_window_long(this.hwnd, GWL_STYLE, (style & !FRAME_STYLE).0 as isize)
                     };
-                    this.state.jumps_from.set(origin);
                     this.state
                         .place_rect(screen_rect(display.physical_bounds()), SWP_FRAMECHANGED)
                         .log_err();
                 }
-                this.state.jumps_from.set(None); // the client size may not have changed
                 this.state.sync_after_placement();
+                this.open_curtain_later().await;
             })
             .detach();
     }

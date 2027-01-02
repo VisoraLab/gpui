@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use anyhow::Result;
-use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Point, Scene, Size, WindowBackgroundAppearance};
+use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Scene, Size, WindowBackgroundAppearance};
 use windows::Win32::Foundation::HWND;
 
 pub(crate) const WINDOWING_REQUIRES_D3D11: &str = "Windows windowing requires the `d3d11` feature";
@@ -95,21 +95,6 @@ impl GraphicsRenderer {
         match *self {
             #[cfg(feature = "d3d11")]
             Self::D3D11(ref mut renderer) => renderer.resize(_size),
-            #[cfg(test)]
-            Self::Unrendered => {}
-        }
-    }
-
-    /// Resizes for a window that jumps to another place on the screen, where the
-    /// shown frame stays until the next one, `_offset` from the new origin.
-    pub(crate) fn resize_holding_frame(
-        &mut self,
-        _size: Size<DevicePixels>,
-        _offset: Point<DevicePixels>,
-    ) {
-        match *self {
-            #[cfg(feature = "d3d11")]
-            Self::D3D11(ref mut renderer) => renderer.resize_holding_frame(_size, _offset),
             #[cfg(test)]
             Self::Unrendered => {}
         }
